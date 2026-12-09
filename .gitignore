@@ -5,4 +5,5 @@ __pycache__/
 *.pyc
 cloudflare/node_modules/
 cloudflare/.wrangler/
+.wrangler/
 cloudflare/.dev.vars

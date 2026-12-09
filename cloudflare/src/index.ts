@@ -451,6 +451,89 @@ async function handleStatsBadge(env: Env): Promise<Response> {
   );
 }
 
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+async function handleHomePage(env: Env): Promise<Response> {
+  const stats = await readStats(env);
+  const hours = (stats.total_compute_seconds / 3600).toFixed(2);
+  const owner = escapeHtml(env.GITHUB_OWNER);
+  const codeRepo = escapeHtml(env.CODE_REPO);
+  const resultsRepo = escapeHtml(env.RESULTS_REPO);
+  const branch = escapeHtml(env.BRANCH || "main");
+
+  const repoUrl = `https://github.com/${owner}/${codeRepo}`;
+  const resultsUrl = `https://github.com/${owner}/${resultsRepo}`;
+  const colabUrl = `https://colab.research.google.com/github/${owner}/${codeRepo}/blob/${branch}/colab_runner.ipynb`;
+
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Distributed Volunteer Compute — ${codeRepo}</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 720px; margin: 3rem auto; padding: 0 1.25rem; line-height: 1.6; color: #1f2937; }
+    h1 { margin-bottom: 0.25rem; }
+    .subtitle { color: #4b5563; margin-top: 0; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.75rem; margin: 1.5rem 0; }
+    .card { border: 1px solid #e5e7eb; border-radius: 8px; padding: 0.9rem 1rem; background: #f9fafb; }
+    .card .val { font-size: 1.4rem; font-weight: 700; }
+    .card .lbl { font-size: 0.85rem; color: #6b7280; }
+    .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 1.5rem 0; }
+    .btn { display: inline-block; padding: 0.65rem 1.1rem; border-radius: 6px; text-decoration: none; font-weight: 600; }
+    .btn-primary { background: #2563eb; color: #fff; }
+    .btn-secondary { background: #111827; color: #fff; }
+    .btn-outline { border: 1px solid #d1d5db; color: #111827; background: #fff; }
+    code { background: #f3f4f6; padding: 0.15rem 0.35rem; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1>Distributed Volunteer Compute</h1>
+  <p class="subtitle">Open volunteer-computing coordinator for deterministic simulation &amp; parameter-sweep jobs.</p>
+
+  <div class="stats">
+    <div class="card"><div class="val">${hours} hrs</div><div class="lbl">Total compute run</div></div>
+    <div class="card"><div class="val">${stats.jobs_done} / ${stats.jobs_total}</div><div class="lbl">Jobs completed</div></div>
+    <div class="card"><div class="val">${stats.jobs_open}</div><div class="lbl">Jobs open</div></div>
+  </div>
+
+  <div class="actions">
+    <a class="btn btn-primary" href="${colabUrl}" target="_blank" rel="noopener">Run in Google Colab (1-Click)</a>
+    <a class="btn btn-secondary" href="${repoUrl}" target="_blank" rel="noopener">GitHub Repository</a>
+    <a class="btn btn-outline" href="${resultsUrl}" target="_blank" rel="noopener">Results Repository</a>
+  </div>
+
+  <h2>What We Do</h2>
+  <p>
+    Large parameter sweeps and simulation experiments often require more compute hours than a single machine has.
+    Volunteers run a single lightweight Python script (<code>worker.py</code>) locally or in Google Colab to claim
+    small, self-contained parameter sets, compute results locally from pinned Git commits, and submit them back.
+  </p>
+  <p>
+    Every submission is checked for minimum runtime, schema bounds, <code>no_nan_inf</code>, and mathematical
+    invariants. For quorum-2 jobs, two independent volunteers must agree before the result is published as JSON
+    to GitHub. Volunteer IP addresses are never stored in plain text (only salted SHA-256 hashes in D1), and
+    display names are optional.
+  </p>
+  <p><a href="/stats">View raw JSON stats</a></p>
+</body>
+</html>`;
+
+  return new Response(html, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "public, max-age=60",
+    },
+  });
+}
+
 async function handleClaimJob(request: Request, env: Env): Promise<Response> {
   let body: Record<string, unknown>;
   try {
@@ -856,6 +939,10 @@ async function handleSubmitResult(request: Request, env: Env): Promise<Response>
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+
+    if (request.method === "GET" && url.pathname === "/") {
+      return handleHomePage(env);
+    }
 
     if (request.method === "GET" && url.pathname === "/stats") {
       return handleStats(env);

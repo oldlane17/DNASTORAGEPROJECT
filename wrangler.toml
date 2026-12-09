@@ -1,0 +1,15 @@
+name = "volunteer-compute-worker"
+main = "cloudflare/src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+GITHUB_OWNER = "oldlane17"
+CODE_REPO = "DNASTORAGEPROJECT"
+RESULTS_REPO = "resultsDNASTORAGE"
+BRANCH = "main"
+SCRIPT_PATH = "worker.py"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "volunteer-compute"
+database_id = "00000000-0000-0000-0000-000000000000"
