@@ -3,9 +3,9 @@ main = "src/index.ts"
 compatibility_date = "2026-01-01"
 
 [vars]
-GITHUB_OWNER = "YOUR_GITHUB_USERNAME"
-CODE_REPO = "YOUR_CODE_REPO"
-RESULTS_REPO = "YOUR_RESULTS_REPO"
+GITHUB_OWNER = "oldlane17"
+CODE_REPO = "DNASTORAGEPROJECT"
+RESULTS_REPO = "resultsDNASTORAGE"
 BRANCH = "main"
 SCRIPT_PATH = "worker.py"
 

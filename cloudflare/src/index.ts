@@ -411,20 +411,40 @@ async function retryUncommittedJobs(env: Env): Promise<void> {
   }
 }
 
-async function handleStats(env: Env): Promise<Response> {
-  const [totalRow, doneRow, openRow] = await Promise.all([
+async function readStats(env: Env) {
+  const [totalRow, doneRow, openRow, computeRow] = await Promise.all([
     env.DB.prepare("SELECT COUNT(*) AS cnt FROM jobs").first<{ cnt: number }>(),
     env.DB.prepare("SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'done'").first<{ cnt: number }>(),
     env.DB.prepare("SELECT COUNT(*) AS cnt FROM jobs WHERE status IN ('open', 'accepted_uncommitted')").first<{
       cnt: number;
     }>(),
+    env.DB.prepare("SELECT value FROM meta WHERE key = 'total_compute_seconds'").first<{ value: string }>(),
   ]);
 
+  const totalComputeSeconds = Math.max(0, Number.parseInt(computeRow?.value ?? "0", 10) || 0);
+  return {
+    jobs_total: totalRow?.cnt ?? 0,
+    jobs_done: doneRow?.cnt ?? 0,
+    jobs_open: openRow?.cnt ?? 0,
+    total_compute_seconds: totalComputeSeconds,
+    total_compute_hours: Math.round((totalComputeSeconds / 3600) * 100) / 100,
+  };
+}
+
+async function handleStats(env: Env): Promise<Response> {
+  const stats = await readStats(env);
+  return jsonResponse(stats, 200, { "Cache-Control": "public, max-age=60" });
+}
+
+async function handleStatsBadge(env: Env): Promise<Response> {
+  const stats = await readStats(env);
+  const hours = (stats.total_compute_seconds / 3600).toFixed(2);
   return jsonResponse(
     {
-      jobs_total: totalRow?.cnt ?? 0,
-      jobs_done: doneRow?.cnt ?? 0,
-      jobs_open: openRow?.cnt ?? 0,
+      schemaVersion: 1,
+      label: "compute run",
+      message: `${hours} hrs (${stats.jobs_done}/${stats.jobs_total} jobs)`,
+      color: "blue",
     },
     200,
     { "Cache-Control": "public, max-age=60" },
@@ -729,14 +749,25 @@ async function handleSubmitResult(request: Request, env: Env): Promise<Response>
     }
   }
 
-  // 5. Store valid submission
+  // 5. Store valid submission and add its elapsed run time to total_compute_seconds
   const resultJson = JSON.stringify(rawResult);
-  await env.DB.prepare(
-    "INSERT INTO submissions (job_id, claim_token, volunteer_id, ip_hash, name, result_json, valid, created_at) " +
-      "VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
-  )
-    .bind(jobId, claimToken, volunteerId, ipHash, claim.name, resultJson, now)
-    .run();
+  const elapsedSeconds = Math.max(0, now - claim.claimed_at);
+  await Promise.all([
+    env.DB.prepare(
+      "INSERT INTO submissions (job_id, claim_token, volunteer_id, ip_hash, name, result_json, valid, created_at) " +
+        "VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+    )
+      .bind(jobId, claimToken, volunteerId, ipHash, claim.name, resultJson, now)
+      .run(),
+    env.DB.prepare(
+      "INSERT INTO meta (key, value, fetched_at) VALUES ('total_compute_seconds', ?, ?) " +
+        "ON CONFLICT(key) DO UPDATE SET " +
+        "value = CAST(CAST(meta.value AS INTEGER) + CAST(excluded.value AS INTEGER) AS TEXT), " +
+        "fetched_at = excluded.fetched_at",
+    )
+      .bind(String(elapsedSeconds), now)
+      .run(),
+  ]);
 
   // First retry up to 2 uncommitted jobs before committing this one
   await retryUncommittedJobs(env);
@@ -828,6 +859,10 @@ export default {
 
     if (request.method === "GET" && url.pathname === "/stats") {
       return handleStats(env);
+    }
+
+    if (request.method === "GET" && url.pathname === "/badge.json") {
+      return handleStatsBadge(env);
     }
 
     if (request.method === "POST" && url.pathname === "/claim-job") {

@@ -15,8 +15,8 @@ from pathlib import Path
 
 import requests
 
-API_URL = "https://volunteer-compute-worker.YOUR_SUBDOMAIN.workers.dev"
-RAW_BASE_URL = "https://raw.githubusercontent.com/YOUR_GITHUB_USERNAME/YOUR_CODE_REPO"
+API_URL = "https://dnastorage.oldlane17.com"
+RAW_BASE_URL = "https://raw.githubusercontent.com/oldlane17/DNASTORAGEPROJECT"
 
 ALLOWED_PACKAGES = {"numpy", "pandas", "scipy", "numba"}
 DEFAULT_BRANCH = "main"
@@ -157,7 +157,11 @@ def self_upgrade_and_reexec(raw_base: str) -> None:
         SCRIPT_PATH.write_bytes(resp.content)
 
     os.environ[UPGRADE_ENV_VAR] = str(attempts)
-    os.execv(sys.executable, [sys.executable, str(SCRIPT_PATH), *sys.argv[1:]])
+    argv = [sys.executable, str(SCRIPT_PATH), *sys.argv[1:]]
+    if os.name == "nt":
+        # On Windows, os.execv spawns a detached child and exits the parent immediately.
+        raise SystemExit(subprocess.call(argv))
+    os.execv(sys.executable, argv)
 
 
 def post_with_retries(url: str, payload: dict, raw_base: str) -> requests.Response:
