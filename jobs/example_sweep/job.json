@@ -1,0 +1,27 @@
+{
+  "job_type": "example_sweep",
+  "description": "EXAMPLE – delete before launch: deterministic toy random-walk sweep",
+  "quorum": 2,
+  "claim_ttl_seconds": 60,
+  "min_seconds": 1,
+  "expected_seconds": 2,
+  "priority": 0,
+  "deterministic": true,
+  "compare_fields": ["score", "n_trades", "p_up", "p_down"],
+  "tolerance": 1e-6,
+  "output_schema": {
+    "score": { "type": "number", "min": -1000, "max": 1000 },
+    "n_trades": { "type": "integer", "min": 1 },
+    "p_up": { "type": "number", "min": 0, "max": 1 },
+    "p_down": { "type": "number", "min": 0, "max": 1 },
+    "curve": { "type": "array", "items": "number", "max_length": 500 },
+    "timestamps": { "type": "array", "items": "integer", "max_length": 500 }
+  },
+  "invariants": [
+    { "kind": "sum_equals", "fields": ["p_up", "p_down"], "value": 1.0, "tolerance": 1e-6 },
+    { "kind": "length_equals_param", "field": "curve", "param": "steps" },
+    { "kind": "monotonic_non_decreasing", "field": "timestamps" }
+  ],
+  "max_result_bytes": 65536,
+  "requires": []
+}

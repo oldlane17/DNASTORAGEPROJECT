@@ -1,0 +1,15 @@
+name = "volunteer-compute-worker"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+GITHUB_OWNER = "YOUR_GITHUB_USERNAME"
+CODE_REPO = "YOUR_CODE_REPO"
+RESULTS_REPO = "YOUR_RESULTS_REPO"
+BRANCH = "main"
+SCRIPT_PATH = "worker.py"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "volunteer-compute"
+database_id = "00000000-0000-0000-0000-000000000000"

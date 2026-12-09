@@ -1,0 +1,8 @@
+.volunteer.json
+.job_cache/
+seed_*.sql
+__pycache__/
+*.pyc
+cloudflare/node_modules/
+cloudflare/.wrangler/
+cloudflare/.dev.vars

@@ -1,0 +1,8 @@
+{
+  "name": "volunteer-compute-worker",
+  "private": true,
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250401.0",
+    "typescript": "^5.8.0"
+  }
+}
