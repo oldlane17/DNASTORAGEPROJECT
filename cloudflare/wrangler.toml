@@ -2,6 +2,10 @@ name = "volunteer-compute-worker"
 main = "src/index.ts"
 compatibility_date = "2026-01-01"
 
+routes = [
+  { pattern = "dnastorage.oldlane17.com", custom_domain = true }
+]
+
 [vars]
 GITHUB_OWNER = "oldlane17"
 CODE_REPO = "DNASTORAGEPROJECT"
@@ -12,4 +16,4 @@ SCRIPT_PATH = "worker.py"
 [[d1_databases]]
 binding = "DB"
 database_name = "volunteer-compute"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "d39592b2-a3d4-4c4a-b702-5e06d1670402"

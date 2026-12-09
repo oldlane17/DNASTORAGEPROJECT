@@ -2,6 +2,10 @@ name = "volunteer-compute-worker"
 main = "cloudflare/src/index.ts"
 compatibility_date = "2026-01-01"
 
+routes = [
+  { pattern = "dnastorage.oldlane17.com", custom_domain = true }
+]
+
 [vars]
 GITHUB_OWNER = "oldlane17"
 CODE_REPO = "DNASTORAGEPROJECT"

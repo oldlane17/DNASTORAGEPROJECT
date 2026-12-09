@@ -42,55 +42,8 @@ Large parameter sweeps and simulation experiments often need more compute hours 
 
 ---
 
-## For the Owner (Setup & Deployment)
-
-### 1. Create GitHub repositories and token
-1. Push this code to `oldlane17/DNASTORAGEPROJECT` on GitHub (`main` branch).
-2. Create a separate empty GitHub repository `oldlane17/resultsDNASTORAGE` to store accepted results (`results/<job_type>/<job_id>.json`).
-3. Create a fine-grained GitHub Personal Access Token with **Contents: Read and write** permission scoped **only** to `resultsDNASTORAGE`.
-
-### 2. Create D1 database and deploy the Cloudflare Worker
-1. Install dev dependencies and log in:
-   ```bash
-   cd cloudflare
-   npm install
-   npx wrangler login
-   ```
-2. Create the D1 database:
-   ```bash
-   npx wrangler d1 create volunteer-compute
-   ```
-3. Update `cloudflare/wrangler.toml`:
-   - Set `database_id` to the ID returned above.
-   - Set `GITHUB_OWNER`, `CODE_REPO`, `RESULTS_REPO`, `BRANCH`, and `SCRIPT_PATH`.
-4. Apply the D1 schema:
-   ```bash
-   npx wrangler d1 execute volunteer-compute --remote --file schema.sql
-   ```
-5. Deploy the Worker and attach your custom domain (`dnastorage.oldlane17.com` under **Settings → Domains & Routes**):
-   ```bash
-   npx wrangler deploy
-   ```
-6. **Add your API secrets inside the Worker's Secrets section:**
-   - Open the **Cloudflare Dashboard** → **Workers & Pages** → select `volunteer-compute-worker` → **Settings** → **Variables and Secrets** → **+ Add** → select **Secret** and add:
-     - `GITHUB_TOKEN`: your fine-grained GitHub token (`contents: write` on `resultsDNASTORAGE`).
-     - `IP_SALT`: any long random string used to hash client IPs (`sha256(ip + IP_SALT)`).
-   - *(CLI alternative: `npx wrangler secret put GITHUB_TOKEN` and `npx wrangler secret put IP_SALT`.)*
-
-### 3. Define jobs, seed D1, and credit contributors
-See [`docs/JOB_SPEC.md`](docs/JOB_SPEC.md) for how to define a new job type without modifying the Worker or `worker.py`. Delete `jobs/example_sweep/` before launching real jobs.
-
-```bash
-python tools/check_job.py <job_type>
-python tools/seed_jobs.py <job_type>
-npx wrangler d1 execute volunteer-compute --remote --file seed_<job_type>.sql
-```
-
 Check live stats and total compute hours at:
 - `GET https://dnastorage.oldlane17.com/stats`
 - `GET https://dnastorage.oldlane17.com/badge.json`
 
-Generate `CONTRIBUTORS.md` anytime from your results repo:
-```bash
-python tools/build_contributors.py --results-dir ../resultsDNASTORAGE/results
-```
+
