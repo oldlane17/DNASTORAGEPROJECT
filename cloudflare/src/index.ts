@@ -459,69 +459,273 @@ function escapeHtml(str: string): string {
     .replace(/"/g, "&quot;");
 }
 
-async function handleHomePage(env: Env): Promise<Response> {
-  const stats = await readStats(env);
-  const hours = (stats.total_compute_seconds / 3600).toFixed(2);
+const DNA_FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14" fill="#02133e"/>
+  <g fill="none" stroke-linecap="round">
+    <path d="M20 10 C20 22, 44 22, 44 32 C44 42, 20 42, 20 54" stroke="#a0a0ff" stroke-width="4"/>
+    <path d="M44 10 C44 22, 20 22, 20 32 C20 42, 44 42, 44 54" stroke="#d8d8ff" stroke-width="4"/>
+    <line x1="23" y1="16" x2="41" y2="16" stroke="#a0a0ff" stroke-width="2.5" opacity="0.85"/>
+    <line x1="26" y1="24" x2="38" y2="24" stroke="#a0a0ff" stroke-width="2.5" opacity="0.85"/>
+    <line x1="26" y1="40" x2="38" y2="40" stroke="#a0a0ff" stroke-width="2.5" opacity="0.85"/>
+    <line x1="23" y1="48" x2="41" y2="48" stroke="#a0a0ff" stroke-width="2.5" opacity="0.85"/>
+  </g>
+</svg>`;
+
+function handleFavicon(): Response {
+  return new Response(DNA_FAVICON_SVG, {
+    status: 200,
+    headers: {
+      "Content-Type": "image/svg+xml; charset=utf-8",
+      "Cache-Control": "public, max-age=86400",
+    },
+  });
+}
+
+function getRepoUrls(env: Env) {
   const owner = escapeHtml(env.GITHUB_OWNER);
   const codeRepo = escapeHtml(env.CODE_REPO);
   const resultsRepo = escapeHtml(env.RESULTS_REPO);
   const branch = escapeHtml(env.BRANCH || "main");
+  return {
+    owner,
+    codeRepo,
+    resultsRepo,
+    branch,
+    repoUrl: `https://github.com/${owner}/${codeRepo}`,
+    resultsUrl: `https://github.com/${owner}/${resultsRepo}`,
+    colabUrl: `https://colab.research.google.com/github/${owner}/${codeRepo}/blob/${branch}/colab_runner.ipynb`,
+  };
+}
 
-  const repoUrl = `https://github.com/${owner}/${codeRepo}`;
-  const resultsUrl = `https://github.com/${owner}/${resultsRepo}`;
-  const colabUrl = `https://colab.research.google.com/github/${owner}/${codeRepo}/blob/${branch}/colab_runner.ipynb`;
-
+function renderPageShell(
+  env: Env,
+  activePath: "/" | "/about",
+  pageTitle: string,
+  contentHtml: string,
+): Response {
+  const { codeRepo, repoUrl, resultsUrl, colabUrl } = getRepoUrls(env);
   const html = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Distributed Volunteer Compute — ${codeRepo}</title>
+  <title>${escapeHtml(pageTitle)} — ${codeRepo}</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; max-width: 720px; margin: 3rem auto; padding: 0 1.25rem; line-height: 1.6; color: #1f2937; }
-    h1 { margin-bottom: 0.25rem; }
-    .subtitle { color: #4b5563; margin-top: 0; }
-    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.75rem; margin: 1.5rem 0; }
-    .card { border: 1px solid #e5e7eb; border-radius: 8px; padding: 0.9rem 1rem; background: #f9fafb; }
-    .card .val { font-size: 1.4rem; font-weight: 700; }
-    .card .lbl { font-size: 0.85rem; color: #6b7280; }
-    .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 1.5rem 0; }
-    .btn { display: inline-block; padding: 0.65rem 1.1rem; border-radius: 6px; text-decoration: none; font-weight: 600; }
-    .btn-primary { background: #2563eb; color: #fff; }
-    .btn-secondary { background: #111827; color: #fff; }
-    .btn-outline { border: 1px solid #d1d5db; color: #111827; background: #fff; }
-    code { background: #f3f4f6; padding: 0.15rem 0.35rem; border-radius: 4px; }
+    :root {
+      --navy: #02133e;
+      --navy-mid: #0a225c;
+      --accent: #a0a0ff;
+      --accent-soft: #eef0ff;
+      --bg: #f5f7fb;
+      --surface: #ffffff;
+      --border: #dce2ee;
+      --text: #0f172a;
+      --muted: #475569;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    header {
+      background: var(--navy);
+      color: #fff;
+      border-bottom: 3px solid var(--accent);
+    }
+    .nav-wrap {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 0.9rem 1.25rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      color: #fff;
+      text-decoration: none;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .brand img { width: 30px; height: 30px; border-radius: 7px; }
+    nav { display: flex; align-items: center; gap: 1.15rem; flex-wrap: wrap; font-size: 0.94rem; }
+    nav a {
+      color: #cbd5e1;
+      text-decoration: none;
+      font-weight: 500;
+      padding-bottom: 2px;
+      border-bottom: 2px solid transparent;
+    }
+    nav a:hover, nav a.active { color: #fff; border-bottom-color: var(--accent); }
+    main { max-width: 960px; margin: 2rem auto 3.5rem; padding: 0 1.25rem; }
+    .hero {
+      background: linear-gradient(135deg, var(--navy) 0%, var(--navy-mid) 100%);
+      color: #fff;
+      border-radius: 12px;
+      padding: 2rem 2rem 1.85rem;
+      margin-bottom: 1.5rem;
+      border: 1px solid rgba(160, 160, 255, 0.25);
+    }
+    .hero h1 { margin: 0 0 0.45rem; font-size: 1.75rem; line-height: 1.25; }
+    .hero p { margin: 0 0 1.3rem; color: #dbe4ff; max-width: 680px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 0.7rem; }
+    .btn {
+      display: inline-block;
+      padding: 0.6rem 1.05rem;
+      border-radius: 6px;
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 0.92rem;
+    }
+    .btn-accent { background: var(--accent); color: var(--navy); }
+    .btn-light { background: rgba(255,255,255,0.12); color: #fff; border: 1px solid rgba(160,160,255,0.45); }
+    .btn-dark { background: var(--navy); color: #fff; }
+    .btn-outline { background: #fff; color: var(--navy); border: 1px solid var(--border); }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.5rem;
+      margin-bottom: 1.5rem;
+    }
+    .panel h2 { margin: 0 0 1rem; font-size: 1.18rem; color: var(--navy); }
+    .infographic {
+      display: grid;
+      grid-template-columns: 180px 1fr;
+      gap: 1.75rem;
+      align-items: center;
+    }
+    @media (max-width: 640px) { .infographic { grid-template-columns: 1fr; text-align: center; } }
+    .donut-wrap { display: flex; justify-content: center; }
+    .bar-track {
+      width: 100%;
+      height: 14px;
+      background: var(--accent-soft);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      margin-bottom: 1rem;
+    }
+    .bar-fill { height: 100%; background: var(--navy); }
+    .legend {
+      display: flex;
+      gap: 1.25rem;
+      flex-wrap: wrap;
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-bottom: 1.1rem;
+    }
+    .dot {
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 2px;
+      margin-right: 0.4rem;
+      vertical-align: middle;
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 0.75rem;
+    }
+    .metric {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.8rem 0.95rem;
+      background: #fafbfe;
+    }
+    .metric .val {
+      font-size: 1.45rem;
+      font-weight: 700;
+      color: var(--navy);
+      font-variant-numeric: tabular-nums;
+    }
+    .metric .lbl { font-size: 0.82rem; color: var(--muted); }
+    .steps {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 1rem;
+    }
+    .step {
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--navy);
+      border-radius: 8px;
+      padding: 1rem 1.1rem;
+      background: #fafbfe;
+    }
+    .step .num {
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: var(--navy);
+      background: var(--accent-soft);
+      display: inline-block;
+      padding: 0.15rem 0.45rem;
+      border-radius: 4px;
+      margin-bottom: 0.45rem;
+    }
+    .step h3 { margin: 0 0 0.35rem; font-size: 1rem; color: var(--navy); }
+    .step p { margin: 0; font-size: 0.9rem; color: var(--muted); }
+    code {
+      background: var(--accent-soft);
+      color: var(--navy);
+      padding: 0.15rem 0.35rem;
+      border-radius: 4px;
+      font-size: 0.9em;
+    }
+    pre {
+      background: var(--navy);
+      color: #e2e8f0;
+      padding: 0.95rem 1.1rem;
+      border-radius: 8px;
+      overflow-x: auto;
+      font-size: 0.88rem;
+    }
+    footer {
+      max-width: 960px;
+      margin: 0 auto 2.5rem;
+      padding: 0 1.25rem;
+      font-size: 0.85rem;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+    footer a { color: var(--navy); }
   </style>
 </head>
 <body>
-  <h1>Distributed Volunteer Compute</h1>
-  <p class="subtitle">Open volunteer-computing coordinator for deterministic simulation &amp; parameter-sweep jobs.</p>
-
-  <div class="stats">
-    <div class="card"><div class="val">${hours} hrs</div><div class="lbl">Total compute run</div></div>
-    <div class="card"><div class="val">${stats.jobs_done} / ${stats.jobs_total}</div><div class="lbl">Jobs completed</div></div>
-    <div class="card"><div class="val">${stats.jobs_open}</div><div class="lbl">Jobs open</div></div>
-  </div>
-
-  <div class="actions">
-    <a class="btn btn-primary" href="${colabUrl}" target="_blank" rel="noopener">Run in Google Colab (1-Click)</a>
-    <a class="btn btn-secondary" href="${repoUrl}" target="_blank" rel="noopener">GitHub Repository</a>
-    <a class="btn btn-outline" href="${resultsUrl}" target="_blank" rel="noopener">Results Repository</a>
-  </div>
-
-  <h2>What We Do</h2>
-  <p>
-    Large parameter sweeps and simulation experiments often require more compute hours than a single machine has.
-    Volunteers run a single lightweight Python script (<code>worker.py</code>) locally or in Google Colab to claim
-    small, self-contained parameter sets, compute results locally from pinned Git commits, and submit them back.
-  </p>
-  <p>
-    Every submission is checked for minimum runtime, schema bounds, <code>no_nan_inf</code>, and mathematical
-    invariants. For quorum-2 jobs, two independent volunteers must agree before the result is published as JSON
-    to GitHub. Volunteer IP addresses are never stored in plain text (only salted SHA-256 hashes in D1), and
-    display names are optional.
-  </p>
-  <p><a href="/stats">View raw JSON stats</a></p>
+  <header>
+    <div class="nav-wrap">
+      <a class="brand" href="/">
+        <img src="/favicon.svg" alt="DNA double helix icon">
+        <span>DNA Storage Compute</span>
+      </a>
+      <nav>
+        <a href="/" class="${activePath === "/" ? "active" : ""}">Overview</a>
+        <a href="/about" class="${activePath === "/about" ? "active" : ""}">What We Do</a>
+        <a href="${colabUrl}" target="_blank" rel="noopener">Colab Runner</a>
+        <a href="${repoUrl}" target="_blank" rel="noopener">GitHub</a>
+        <a href="${resultsUrl}" target="_blank" rel="noopener">Results</a>
+      </nav>
+    </div>
+  </header>
+  <main>
+    ${contentHtml}
+  </main>
+  <footer>
+    <span>Coordinator: <strong>${codeRepo}</strong></span>
+    <span>Endpoints: <a href="/stats">/stats (JSON)</a> · <a href="/badge.json">/badge.json</a></span>
+  </footer>
 </body>
 </html>`;
 
@@ -532,6 +736,160 @@ async function handleHomePage(env: Env): Promise<Response> {
       "Cache-Control": "public, max-age=60",
     },
   });
+}
+
+async function handleHomePage(env: Env): Promise<Response> {
+  const stats = await readStats(env);
+  const hours = (stats.total_compute_seconds / 3600).toFixed(2);
+  const { repoUrl, resultsUrl, colabUrl } = getRepoUrls(env);
+
+  const total = stats.jobs_total;
+  const done = stats.jobs_done;
+  const remaining = stats.jobs_open;
+  const pct = total > 0 ? Math.min(100, Math.max(0, (done / total) * 100)) : 0;
+  const pctLabel = pct.toFixed(1);
+  const radius = 56;
+  const circumference = 2 * Math.PI * radius;
+  const dashOffset = circumference * (1 - pct / 100);
+
+  const content = `
+    <section class="hero">
+      <h1>DNA Storage Volunteer Compute</h1>
+      <p>
+        Distributed research compute for deterministic DNA data storage simulations and parameter sweeps.
+        Contribute spare CPU cycles or Google Colab runtime—every completed task is independently verified and archived openly.
+      </p>
+      <div class="actions">
+        <a class="btn btn-accent" href="${colabUrl}" target="_blank" rel="noopener">Run in Google Colab (1-Click)</a>
+        <a class="btn btn-light" href="/about">Read What We Do</a>
+        <a class="btn btn-light" href="${repoUrl}" target="_blank" rel="noopener">GitHub Repository</a>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Sweep Progress &amp; Compute Infographic</h2>
+      <div class="infographic">
+        <div class="donut-wrap">
+          <svg width="152" height="152" viewBox="0 0 152 152" role="img" aria-label="${pctLabel}% of jobs completed">
+            <circle cx="76" cy="76" r="${radius}" fill="none" stroke="#a0a0ff" stroke-opacity="0.35" stroke-width="16"/>
+            <circle cx="76" cy="76" r="${radius}" fill="none" stroke="#02133e" stroke-width="16"
+              stroke-linecap="round"
+              stroke-dasharray="${circumference.toFixed(2)}"
+              stroke-dashoffset="${dashOffset.toFixed(2)}"
+              transform="rotate(-90 76 76)"/>
+            <text x="76" y="72" text-anchor="middle" font-size="24" font-weight="700" fill="#02133e">${pctLabel}%</text>
+            <text x="76" y="93" text-anchor="middle" font-size="12" fill="#475569">${done} / ${total} jobs</text>
+          </svg>
+        </div>
+        <div>
+          <div class="bar-track" aria-hidden="true">
+            <div class="bar-fill" style="width: ${pct.toFixed(2)}%"></div>
+          </div>
+          <div class="legend">
+            <span><span class="dot" style="background:#02133e"></span>Done (${done})</span>
+            <span><span class="dot" style="background:#a0a0ff"></span>Still to do (${remaining})</span>
+          </div>
+          <div class="metrics">
+            <div class="metric">
+              <div class="val">${done}</div>
+              <div class="lbl">Jobs completed</div>
+            </div>
+            <div class="metric">
+              <div class="val">${remaining}</div>
+              <div class="lbl">Jobs still to do</div>
+            </div>
+            <div class="metric">
+              <div class="val">${hours} hrs</div>
+              <div class="lbl">Total compute run</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>How Contributions Work</h2>
+      <div class="steps">
+        <div class="step">
+          <div class="num">STEP 01</div>
+          <h3>Claim a Parameter Set</h3>
+          <p><code>worker.py</code> requests one open job and receives a pinned Git commit reference (<code>code_ref</code>) and short-lived token.</p>
+        </div>
+        <div class="step">
+          <div class="num">STEP 02</div>
+          <h3>Compute Deterministically</h3>
+          <p>The worker runs only the pinned <code>compute.py</code> for that job locally or in Colab, with zero arbitrary server eval.</p>
+        </div>
+        <div class="step">
+          <div class="num">STEP 03</div>
+          <h3>Verify &amp; Archive</h3>
+          <p>Submissions pass runtime, schema, and invariant checks. Quorum-2 consensus commits verified JSON to <a href="${resultsUrl}" target="_blank" rel="noopener">GitHub</a>.</p>
+        </div>
+      </div>
+    </section>
+  `;
+
+  return renderPageShell(env, "/", "Overview", content);
+}
+
+async function handleAboutPage(env: Env): Promise<Response> {
+  const { repoUrl, resultsUrl, colabUrl } = getRepoUrls(env);
+  const content = `
+    <section class="hero">
+      <h1>What We Do</h1>
+      <p>
+        How we turn large DNA storage simulation sweeps into small, verifiable, open-science tasks that anyone can help compute.
+      </p>
+      <div class="actions">
+        <a class="btn btn-accent" href="${colabUrl}" target="_blank" rel="noopener">Launch 1-Click Colab</a>
+        <a class="btn btn-light" href="/">← Back to Live Progress</a>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Research Purpose &amp; Architecture</h2>
+      <p>
+        Evaluating encoding schemes, error profiles, and parameter sweeps for DNA data storage often requires thousands of
+        independent simulation runs—far more compute hours than a single workstation can finish quickly. Instead of renting
+        centralized servers, this coordinator partitions each sweep into small, self-contained jobs.
+      </p>
+      <div class="steps">
+        <div class="step">
+          <div class="num">REPRODUCIBILITY</div>
+          <h3>Commit-Pinned Code</h3>
+          <p>Every job records the exact Git commit SHA (<code>code_ref</code>) it was seeded with, so all volunteers run identical code.</p>
+        </div>
+        <div class="step">
+          <div class="num">INTEGRITY</div>
+          <h3>Validation &amp; Quorum</h3>
+          <p>Results must clear minimum runtime, JSON schema bounds, <code>no_nan_inf</code>, invariants, and 2-of-3 volunteer consensus.</p>
+        </div>
+        <div class="step">
+          <div class="num">PRIVACY</div>
+          <h3>Minimal Data Collection</h3>
+          <p>Client IPs are never stored in plain text or published; only salted SHA-256 hashes are kept in D1 for rate limiting.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Run Locally in 3 Commands</h2>
+      <p>Prefer running on your own machine instead of Google Colab? Python 3.9+ and <code>requests</code> are all you need:</p>
+      <pre>git clone ${repoUrl}.git
+cd ${escapeHtml(env.CODE_REPO)}
+pip install requests &amp;&amp; python worker.py --name "YourName"</pre>
+      <p>
+        Display names are completely optional (default: <code>anonymous</code>). Press <code>Ctrl+C</code> anytime to stop;
+        unfinished claims expire automatically so another volunteer can pick them up.
+      </p>
+      <div class="actions">
+        <a class="btn btn-dark" href="${repoUrl}" target="_blank" rel="noopener">Explore Code on GitHub</a>
+        <a class="btn btn-outline" href="${resultsUrl}" target="_blank" rel="noopener">Browse Accepted Results</a>
+      </div>
+    </section>
+  `;
+
+  return renderPageShell(env, "/about", "What We Do", content);
 }
 
 async function handleClaimJob(request: Request, env: Env): Promise<Response> {
@@ -942,6 +1300,14 @@ export default {
 
     if (request.method === "GET" && url.pathname === "/") {
       return handleHomePage(env);
+    }
+
+    if (request.method === "GET" && url.pathname === "/about") {
+      return handleAboutPage(env);
+    }
+
+    if (request.method === "GET" && url.pathname === "/favicon.svg") {
+      return handleFavicon();
     }
 
     if (request.method === "GET" && url.pathname === "/stats") {
