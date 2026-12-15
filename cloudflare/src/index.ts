@@ -462,12 +462,19 @@ function escapeHtml(str: string): string {
 const DNA_FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <rect width="64" height="64" rx="14" fill="#02133e"/>
   <g fill="none" stroke-linecap="round">
-    <path d="M20 10 C20 22, 44 22, 44 32 C44 42, 20 42, 20 54" stroke="#a0a0ff" stroke-width="4"/>
-    <path d="M44 10 C44 22, 20 22, 20 32 C20 42, 44 42, 44 54" stroke="#d8d8ff" stroke-width="4"/>
-    <line x1="23" y1="16" x2="41" y2="16" stroke="#a0a0ff" stroke-width="2.5" opacity="0.85"/>
-    <line x1="26" y1="24" x2="38" y2="24" stroke="#a0a0ff" stroke-width="2.5" opacity="0.85"/>
-    <line x1="26" y1="40" x2="38" y2="40" stroke="#a0a0ff" stroke-width="2.5" opacity="0.85"/>
-    <line x1="23" y1="48" x2="41" y2="48" stroke="#a0a0ff" stroke-width="2.5" opacity="0.85"/>
+    <!-- Base-pair rungs -->
+    <line x1="22" y1="14" x2="42" y2="14" stroke="#a0a0ff" stroke-width="2.5" opacity="0.75"/>
+    <line x1="23" y1="28" x2="41" y2="28" stroke="#a0a0ff" stroke-width="2.5" opacity="0.75"/>
+    <line x1="23" y1="36" x2="41" y2="36" stroke="#a0a0ff" stroke-width="2.5" opacity="0.75"/>
+    <line x1="22" y1="50" x2="42" y2="50" stroke="#a0a0ff" stroke-width="2.5" opacity="0.75"/>
+    <!-- Back strands (top-left to bottom-right) -->
+    <path d="M20 10 C20 21, 44 21, 44 32" stroke="#a0a0ff" stroke-width="4"/>
+    <path d="M20 32 C20 43, 44 43, 44 54" stroke="#d8d8ff" stroke-width="4"/>
+    <!-- Front strands (top-right to bottom-left, right-handed helix) with underpass gap -->
+    <path d="M44 10 C44 21, 20 21, 20 32" stroke="#02133e" stroke-width="7.5"/>
+    <path d="M44 10 C44 21, 20 21, 20 32" stroke="#d8d8ff" stroke-width="4"/>
+    <path d="M44 32 C44 43, 20 43, 20 54" stroke="#02133e" stroke-width="7.5"/>
+    <path d="M44 32 C44 43, 20 43, 20 54" stroke="#a0a0ff" stroke-width="4"/>
   </g>
 </svg>`;
 
@@ -657,7 +664,6 @@ function renderPageShell(
     .step {
       border: 1px solid var(--border);
       border-left: 4px solid var(--navy);
-      border-radius: 8px;
       padding: 1rem 1.1rem;
       background: #fafbfe;
     }
