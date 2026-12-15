@@ -431,9 +431,125 @@ async function readStats(env: Env) {
   };
 }
 
+interface JobTypeSummary {
+  job_type: string;
+  description: string;
+  quorum: number;
+  jobs_total: number;
+  jobs_done: number;
+  jobs_open: number;
+  jobs_disputed: number;
+}
+
+async function readJobTypesSummary(env: Env): Promise<JobTypeSummary[]> {
+  const res = await env.DB.prepare(
+    `SELECT
+       jt.job_type,
+       jt.quorum,
+       jt.config_json,
+       COUNT(j.job_id) AS jobs_total,
+       COALESCE(SUM(CASE WHEN j.status = 'done' THEN 1 ELSE 0 END), 0) AS jobs_done,
+       COALESCE(SUM(CASE WHEN j.status IN ('open', 'accepted_uncommitted') THEN 1 ELSE 0 END), 0) AS jobs_open,
+       COALESCE(SUM(CASE WHEN j.status = 'disputed' THEN 1 ELSE 0 END), 0) AS jobs_disputed,
+       COALESCE(MAX(j.priority), 0) AS max_priority
+     FROM job_types jt
+     LEFT JOIN jobs j ON j.job_type = jt.job_type
+     GROUP BY jt.job_type
+     ORDER BY max_priority DESC, jt.job_type ASC`,
+  ).all<{
+    job_type: string;
+    quorum: number;
+    config_json: string;
+    jobs_total: number;
+    jobs_done: number;
+    jobs_open: number;
+    jobs_disputed: number;
+  }>();
+
+  return (res.results ?? []).map((row) => {
+    let description = "";
+    try {
+      const cfg = JSON.parse(row.config_json) as { description?: unknown };
+      if (typeof cfg.description === "string") {
+        description = cfg.description;
+      }
+    } catch {
+      // Ignore malformed config_json in summary view
+    }
+    return {
+      job_type: row.job_type,
+      description,
+      quorum: Number(row.quorum) || 1,
+      jobs_total: Number(row.jobs_total) || 0,
+      jobs_done: Number(row.jobs_done) || 0,
+      jobs_open: Number(row.jobs_open) || 0,
+      jobs_disputed: Number(row.jobs_disputed) || 0,
+    };
+  });
+}
+
 async function handleStats(env: Env): Promise<Response> {
-  const stats = await readStats(env);
-  return jsonResponse(stats, 200, { "Cache-Control": "public, max-age=60" });
+  const [stats, jobTypes] = await Promise.all([readStats(env), readJobTypesSummary(env)]);
+  return jsonResponse(
+    {
+      ...stats,
+      job_types: jobTypes,
+    },
+    200,
+    { "Cache-Control": "public, max-age=60" },
+  );
+}
+
+async function handleJobs(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const jobTypeFilter = url.searchParams.get("job_type")?.trim() || null;
+  const statusFilter = url.searchParams.get("status")?.trim() || null;
+  const rawLimit = Number.parseInt(url.searchParams.get("limit") ?? "100", 10);
+  const limit = Number.isFinite(rawLimit) ? Math.min(500, Math.max(1, rawLimit)) : 100;
+
+  const conditions: string[] = [];
+  const binds: Array<string | number> = [];
+  if (jobTypeFilter) {
+    conditions.push("job_type = ?");
+    binds.push(jobTypeFilter);
+  }
+  if (statusFilter) {
+    conditions.push("status = ?");
+    binds.push(statusFilter);
+  }
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+
+  const [jobTypes, countRow, jobsRes] = await Promise.all([
+    readJobTypesSummary(env),
+    env.DB.prepare(`SELECT COUNT(*) AS cnt FROM jobs ${whereClause}`)
+      .bind(...binds)
+      .first<{ cnt: number }>(),
+    env.DB.prepare(
+      `SELECT job_id, job_type, status, priority, created_at
+       FROM jobs ${whereClause}
+       ORDER BY priority DESC, job_id ASC
+       LIMIT ?`,
+    )
+      .bind(...binds, limit)
+      .all<{
+        job_id: string;
+        job_type: string;
+        status: string;
+        priority: number;
+        created_at: number;
+      }>(),
+  ]);
+
+  return jsonResponse(
+    {
+      total_matching: Number(countRow?.cnt ?? 0),
+      limit,
+      job_types: jobTypes,
+      jobs: jobsRes.results ?? [],
+    },
+    200,
+    { "Cache-Control": "public, max-age=60" },
+  );
 }
 
 async function handleStatsBadge(env: Env): Promise<Response> {
@@ -656,6 +772,57 @@ function renderPageShell(
       font-variant-numeric: tabular-nums;
     }
     .metric .lbl { font-size: 0.82rem; color: var(--muted); }
+    .table-wrap { overflow-x: auto; }
+    table.jobs-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.92rem;
+    }
+    table.jobs-table th, table.jobs-table td {
+      text-align: left;
+      padding: 0.7rem 0.65rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    table.jobs-table th {
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      background: #fafbfe;
+    }
+    table.jobs-table tr:last-child td { border-bottom: none; }
+    .job-desc { display: block; font-size: 0.82rem; color: var(--muted); margin-top: 0.15rem; }
+    .mini-track {
+      width: 110px;
+      height: 8px;
+      background: var(--accent-soft);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      display: inline-block;
+      vertical-align: middle;
+      margin-right: 0.45rem;
+    }
+    .mini-fill { height: 100%; background: var(--navy); }
+    .badge-pill {
+      display: inline-block;
+      font-size: 0.76rem;
+      font-weight: 600;
+      padding: 0.12rem 0.48rem;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--navy);
+    }
+    .empty-state {
+      margin: 0;
+      padding: 1rem 1.1rem;
+      border: 1px dashed var(--border);
+      border-radius: 8px;
+      background: #fafbfe;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
     .steps {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -730,7 +897,7 @@ function renderPageShell(
   </main>
   <footer>
     <span>Coordinator: <strong>${codeRepo}</strong></span>
-    <span>Endpoints: <a href="/stats">/stats (JSON)</a> · <a href="/badge.json">/badge.json</a></span>
+    <span>Endpoints: <a href="/stats">/stats (JSON)</a> · <a href="/jobs">/jobs (JSON)</a> · <a href="/badge.json">/badge.json</a></span>
   </footer>
 </body>
 </html>`;
@@ -745,7 +912,7 @@ function renderPageShell(
 }
 
 async function handleHomePage(env: Env): Promise<Response> {
-  const stats = await readStats(env);
+  const [stats, jobTypes] = await Promise.all([readStats(env), readJobTypesSummary(env)]);
   const hours = (stats.total_compute_seconds / 3600).toFixed(2);
   const { repoUrl, resultsUrl, colabUrl } = getRepoUrls(env);
 
@@ -757,6 +924,42 @@ async function handleHomePage(env: Env): Promise<Response> {
   const radius = 56;
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference * (1 - pct / 100);
+
+  const jobsListHtml =
+    jobTypes.length === 0
+      ? `<p class="empty-state">No job batches have been seeded into D1 yet. Add job folders under <code>jobs/&lt;job_type&gt;/</code> and run <code>python tools/seed_jobs.py &lt;job_type&gt;</code>.</p>`
+      : `<div class="table-wrap">
+          <table class="jobs-table">
+            <thead>
+              <tr>
+                <th>Job Type</th>
+                <th>Quorum</th>
+                <th>Progress</th>
+                <th>Done / Total</th>
+                <th>Open</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${jobTypes
+                .map((jt) => {
+                  const jtPct = jt.jobs_total > 0 ? Math.min(100, Math.max(0, (jt.jobs_done / jt.jobs_total) * 100)) : 0;
+                  const descHtml = jt.description ? `<span class="job-desc">${escapeHtml(jt.description)}</span>` : "";
+                  const disputedHtml = jt.jobs_disputed > 0 ? ` <span class="badge-pill">${jt.jobs_disputed} disputed</span>` : "";
+                  return `<tr>
+                    <td><code>${escapeHtml(jt.job_type)}</code>${descHtml}</td>
+                    <td><span class="badge-pill">quorum ${jt.quorum}</span></td>
+                    <td>
+                      <span class="mini-track" aria-hidden="true"><span class="mini-fill" style="display:block;width:${jtPct.toFixed(1)}%"></span></span>
+                      <span>${jtPct.toFixed(1)}%</span>
+                    </td>
+                    <td>${jt.jobs_done} / ${jt.jobs_total}${disputedHtml}</td>
+                    <td>${jt.jobs_open}</td>
+                  </tr>`;
+                })
+                .join("")}
+            </tbody>
+          </table>
+        </div>`;
 
   const content = `
     <section class="hero">
@@ -811,6 +1014,11 @@ async function handleHomePage(env: Env): Promise<Response> {
           </div>
         </div>
       </div>
+    </section>
+
+    <section class="panel">
+      <h2>Jobs So Far (${jobTypes.length})</h2>
+      ${jobsListHtml}
     </section>
 
     <section class="panel">
@@ -1318,6 +1526,10 @@ export default {
 
     if (request.method === "GET" && url.pathname === "/stats") {
       return handleStats(env);
+    }
+
+    if (request.method === "GET" && url.pathname === "/jobs") {
+      return handleJobs(request, env);
     }
 
     if (request.method === "GET" && url.pathname === "/badge.json") {
