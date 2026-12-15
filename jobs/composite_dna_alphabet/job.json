@@ -1,0 +1,45 @@
+{
+  "job_type": "composite_dna_alphabet",
+  "description": "Composite (multi-component IUPAC) DNA alphabet experiment comparing density vs decoding accuracy across read depths and error rates",
+  "quorum": 2,
+  "claim_ttl_seconds": 300,
+  "min_seconds": 0,
+  "expected_seconds": 2,
+  "priority": 0,
+  "deterministic": true,
+  "compare_fields": [
+    "bits_per_cycle",
+    "symbol_accuracy",
+    "symbol_error_rate",
+    "effective_bits_per_cycle"
+  ],
+  "tolerance": 1e-6,
+  "output_schema": {
+    "alphabet_mode": { "type": "string" },
+    "alphabet_size": { "type": "integer", "min": 4, "max": 15 },
+    "alphabet_letters": { "type": "string" },
+    "read_depth": { "type": "integer", "min": 1 },
+    "sub_rate": { "type": "number", "min": 0, "max": 0.75 },
+    "bits_per_cycle": { "type": "number", "min": 2, "max": 4 },
+    "logical_density_gain": { "type": "number", "min": 1, "max": 2 },
+    "symbol_accuracy": { "type": "number", "min": 0, "max": 1 },
+    "symbol_error_rate": { "type": "number", "min": 0, "max": 1 },
+    "effective_bits_per_cycle": { "type": "number", "min": 0, "max": 4 },
+    "cycles_for_1024_bits": { "type": "integer", "min": 1 },
+    "acc_1comp": { "type": "number", "min": -1, "max": 1 },
+    "acc_2comp": { "type": "number", "min": -1, "max": 1 },
+    "acc_3comp": { "type": "number", "min": -1, "max": 1 },
+    "acc_4comp": { "type": "number", "min": -1, "max": 1 },
+    "n_symbols": { "type": "integer", "min": 1 }
+  },
+  "invariants": [
+    {
+      "kind": "sum_equals",
+      "fields": ["symbol_accuracy", "symbol_error_rate"],
+      "value": 1.0,
+      "tolerance": 1e-6
+    }
+  ],
+  "max_result_bytes": 65536,
+  "requires": ["numpy"]
+}

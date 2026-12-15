@@ -1,0 +1,318 @@
+"""
+Volunteer-compute job: size_asymmetry_sweep
+
+Sweeps asymmetric file sizes (e.g., tiny hot file vs large cold files) at fixed
+total information length k and strand budget n, across demand distributions and
+encoding modes over GF(2).
+
+Conforms to SHARED_CODE/JOB_SPEC.md:
+  - Single entry point: run(params: dict) -> dict
+  - Pure computation, no network/file I/O
+  - Deterministic given params["seed"]
+"""
+
+import numpy as np
+
+
+def _as_int(params: dict, key: str, default: int = 0) -> int:
+    val = params.get(key, default)
+    return int(val) if val != "" else int(default)
+
+
+def _as_float(params: dict, key: str, default: float = 0.0) -> float:
+    val = params.get(key, default)
+    return float(val) if val != "" else float(default)
+
+
+def _parse_int_list(raw: str) -> list[int]:
+    return [int(x.strip()) for x in str(raw).replace(";", "|").split("|") if x.strip()]
+
+
+def _parse_float_list(raw: str) -> list[float]:
+    vals = [float(x.strip()) for x in str(raw).replace(";", "|").split("|") if x.strip()]
+    total = sum(vals)
+    if total <= 0:
+        raise ValueError("lambdas must sum to a positive value")
+    return [v / total for v in vals]
+
+
+def _hamilton_apportion(total: int, weights: list[float]) -> list[int]:
+    if total <= 0:
+        return [0] * len(weights)
+    w_sum = sum(weights)
+    if w_sum <= 0:
+        base, rem = divmod(total, len(weights))
+        return [base + (1 if i < rem else 0) for i in range(len(weights))]
+    exact = [total * w / w_sum for w in weights]
+    floors = [int(np.floor(x)) for x in exact]
+    rem = total - sum(floors)
+    order = sorted(range(len(weights)), key=lambda i: exact[i] - floors[i], reverse=True)
+    for idx in order[:rem]:
+        floors[idx] += 1
+    return floors
+
+
+def _cols_to_masks(G: np.ndarray) -> list[int]:
+    k, n = G.shape
+    masks = []
+    for j in range(n):
+        m = 0
+        for i in range(k):
+            if int(G[i, j]) & 1:
+                m |= 1 << i
+        masks.append(m)
+    return masks
+
+
+def _recoverable_coords_mask(col_masks: list[int], k: int) -> int:
+    m = len(col_masks)
+    if m == 0:
+        return 0
+    rows = [0] * k
+    rhs = [1 << i for i in range(k)]
+    for j, cm in enumerate(col_masks):
+        bit_j = 1 << j
+        x = cm
+        while x:
+            lsb = x & -x
+            i = lsb.bit_length() - 1
+            rows[i] |= bit_j
+            x ^= lsb
+    pivot_row = 0
+    for j in range(m):
+        if pivot_row >= k:
+            break
+        bit_j = 1 << j
+        found = -1
+        for i in range(pivot_row, k):
+            if rows[i] & bit_j:
+                found = i
+                break
+        if found == -1:
+            continue
+        if found != pivot_row:
+            rows[pivot_row], rows[found] = rows[found], rows[pivot_row]
+            rhs[pivot_row], rhs[found] = rhs[found], rhs[pivot_row]
+        pr_val = rows[pivot_row]
+        pr_rhs = rhs[pivot_row]
+        for i in range(k):
+            if i != pivot_row and (rows[i] & bit_j):
+                rows[i] ^= pr_val
+                rhs[i] ^= pr_rhs
+        pivot_row += 1
+    forbidden = 0
+    for i in range(pivot_row, k):
+        forbidden |= rhs[i]
+    return (~forbidden) & ((1 << k) - 1)
+
+
+def _matrix_rank_gf2(col_masks: list[int]) -> int:
+    basis = {}
+    for cm in col_masks:
+        x = cm
+        while x:
+            msb = x.bit_length() - 1
+            if msb in basis:
+                x ^= basis[msb]
+            else:
+                basis[msb] = x
+                break
+    return len(basis)
+
+
+def _block_parity_cols(k: int, start: int, size: int, n_extra: int, rng: np.random.Generator) -> list[np.ndarray]:
+    cols = []
+    if n_extra <= 0 or size <= 0:
+        return cols
+    seen: set[tuple[int, ...]] = set()
+    if size >= 2:
+        c = np.zeros(k, dtype=np.int8)
+        c[start : start + size] = 1
+        cols.append(c)
+        seen.add(tuple(int(v) for v in c[start : start + size]))
+    max_unique = max(0, (1 << size) - 1 - size)
+    while len(cols) < n_extra:
+        vec = rng.integers(0, 2, size=size, dtype=np.int8)
+        if int(vec.sum()) < 2 and size >= 2:
+            i1, i2 = rng.choice(size, size=2, replace=False)
+            vec[i1] = 1
+            vec[i2] = 1
+        if int(vec.sum()) == 0:
+            vec[0] = 1
+        key = tuple(int(v) for v in vec)
+        if len(seen) < max_unique and key in seen:
+            continue
+        seen.add(key)
+        c = np.zeros(k, dtype=np.int8)
+        c[start : start + size] = vec
+        cols.append(c)
+    return cols
+
+
+def _mixed_parity_cols(
+    k: int,
+    ranges: list[tuple[int, int]],
+    n_mixed: int,
+    rng: np.random.Generator,
+) -> list[np.ndarray]:
+    cols = []
+    if n_mixed <= 0 or len(ranges) < 2:
+        return cols
+    seen: set[tuple[int, ...]] = set()
+    c_all = np.ones(k, dtype=np.int8)
+    cols.append(c_all)
+    seen.add(tuple(int(v) for v in c_all))
+    max_unique = 1
+    for s, e in ranges:
+        max_unique *= (1 << (e - s)) - 1
+    while len(cols) < n_mixed:
+        c = np.zeros(k, dtype=np.int8)
+        for s, e in ranges:
+            size = e - s
+            vec = rng.integers(0, 2, size=size, dtype=np.int8)
+            if int(vec.sum()) == 0:
+                vec[rng.integers(0, size)] = 1
+            c[s:e] = vec
+        key = tuple(int(v) for v in c)
+        if len(seen) < max_unique and key in seen:
+            continue
+        seen.add(key)
+        cols.append(c)
+    return cols
+
+
+def _build_G(
+    file_sizes: list[int],
+    lambdas: list[float],
+    n: int,
+    encoding_mode: str,
+    shared_strands: int,
+    seed: int,
+) -> np.ndarray:
+    f = len(file_sizes)
+    k = sum(file_sizes)
+    if n < k:
+        raise ValueError(f"n ({n}) must be >= sum(file_sizes) ({k})")
+    ranges = []
+    pos = 0
+    for s in file_sizes:
+        ranges.append((pos, pos + s))
+        pos += s
+
+    rng = np.random.default_rng(seed + 1000003)
+    cols: list[np.ndarray] = []
+    for i in range(k):
+        v = np.zeros(k, dtype=np.int8)
+        v[i] = 1
+        cols.append(v)
+
+    extra = n - k
+    if encoding_mode == "individual":
+        alloc = _hamilton_apportion(extra, [1.0] * f)
+        for fi, (s, e) in enumerate(ranges):
+            cols.extend(_block_parity_cols(k, s, e - s, alloc[fi], rng))
+    elif encoding_mode == "size_proportional":
+        alloc = _hamilton_apportion(extra, [float(s) for s in file_sizes])
+        for fi, (s, e) in enumerate(ranges):
+            cols.extend(_block_parity_cols(k, s, e - s, alloc[fi], rng))
+    elif encoding_mode == "demand_weighted":
+        alloc = _hamilton_apportion(extra, lambdas)
+        for fi, (s, e) in enumerate(ranges):
+            cols.extend(_block_parity_cols(k, s, e - s, alloc[fi], rng))
+    elif encoding_mode == "together":
+        cols.extend(_mixed_parity_cols(k, ranges, extra, rng))
+    elif encoding_mode == "hybrid":
+        n_mixed = max(0, min(extra, shared_strands if shared_strands >= 0 else extra // 2))
+        rem = extra - n_mixed
+        alloc = _hamilton_apportion(rem, lambdas)
+        for fi, (s, e) in enumerate(ranges):
+            cols.extend(_block_parity_cols(k, s, e - s, alloc[fi], rng))
+        cols.extend(_mixed_parity_cols(k, ranges, n_mixed, rng))
+    else:
+        raise ValueError(f"Unsupported encoding_mode: {encoding_mode!r}")
+
+    return np.column_stack(cols)
+
+
+def run(params: dict) -> dict:
+    """Single entry point required by worker.py / JOB_SPEC.md."""
+    seed = _as_int(params, "seed", 401)
+    file_sizes = _parse_int_list(params.get("file_sizes", "1|5"))
+    lambdas = _parse_float_list(params.get("lambdas", "0.8|0.2"))
+    n = _as_int(params, "n", 10)
+    encoding_mode = str(params.get("encoding_mode", "individual")).strip().lower()
+    shared_strands = _as_int(params, "shared_strands", 2)
+    trials = _as_int(params, "trials", 2000)
+
+    f = len(file_sizes)
+    if f < 2 or len(lambdas) != f:
+        raise ValueError("file_sizes and lambdas must have equal length f >= 2")
+
+    k = sum(file_sizes)
+    G = _build_G(file_sizes, lambdas, n, encoding_mode, shared_strands, seed)
+    col_masks = _cols_to_masks(G)
+    rank_full = _matrix_rank_gf2(col_masks) == k
+
+    file_masks = []
+    pos = 0
+    for s in file_sizes:
+        file_masks.append(((1 << s) - 1) << pos)
+        pos += s
+
+    span_cache: dict[int, int] = {0: 0}
+    rng = np.random.default_rng(seed)
+    tau = np.empty((f, trials), dtype=np.int64)
+    all_done = (1 << f) - 1
+
+    for t in range(trials):
+        seen_idx_mask = 0
+        seen_cols: list[int] = []
+        done = 0
+        steps = 0
+        while done != all_done:
+            j = int(rng.integers(0, n))
+            steps += 1
+            bit = 1 << j
+            if not (seen_idx_mask & bit):
+                seen_idx_mask |= bit
+                seen_cols.append(col_masks[j])
+                rec = span_cache.get(seen_idx_mask)
+                if rec is None:
+                    rec = _recoverable_coords_mask(seen_cols, k)
+                    span_cache[seen_idx_mask] = rec
+                for fi in range(f):
+                    fbit = 1 << fi
+                    if not (done & fbit) and (rec & file_masks[fi]) == file_masks[fi]:
+                        tau[fi, t] = steps
+                        done |= fbit
+
+    per_file_e = [round(float(np.mean(tau[i])), 9) for i in range(f)]
+    per_file_std = [round(float(np.std(tau[i])), 9) for i in range(f)]
+    t_lambda = sum(lambdas[i] * float(np.mean(tau[i])) for i in range(f))
+    std_weighted = sum(lambdas[i] * float(np.std(tau[i])) for i in range(f))
+    p95_weighted = sum(lambdas[i] * float(np.percentile(tau[i], 95)) for i in range(f))
+
+    hot_idx = int(np.argmax(lambdas))
+    cold_idx = int(np.argmin(lambdas))
+    p_top = round(float(lambdas[hot_idx]), 9)
+    p_rest = round(1.0 - p_top, 9)
+    size_ratio = round(float(max(file_sizes) / min(file_sizes)), 9)
+
+    return {
+        "f": int(f),
+        "k_total": int(k),
+        "encoding_mode": encoding_mode,
+        "size_ratio": size_ratio,
+        "p_top": p_top,
+        "p_rest": p_rest,
+        "t_lambda": round(t_lambda, 9),
+        "e_hottest": per_file_e[hot_idx],
+        "e_coldest": per_file_e[cold_idx],
+        "std_weighted": round(std_weighted, 9),
+        "p95_weighted": round(p95_weighted, 9),
+        "per_file_e": per_file_e,
+        "per_file_std": per_file_std,
+        "per_file_sizes": [int(s) for s in file_sizes],
+        "rank_full": bool(rank_full),
+        "trials": int(trials),
+    }

@@ -1,0 +1,55 @@
+{
+  "job_type": "two_file_encoding",
+  "description": "Compare individual, together, and hybrid GF(2) encodings for a two-file hot/cold retrieval setup",
+  "quorum": 2,
+  "claim_ttl_seconds": 300,
+  "min_seconds": 0,
+  "expected_seconds": 2,
+  "priority": 0,
+  "deterministic": true,
+  "compare_fields": [
+    "t_lambda",
+    "e_hot",
+    "e_cold",
+    "std_weighted",
+    "rank_full"
+  ],
+  "tolerance": 1e-6,
+  "output_schema": {
+    "encoding_mode": { "type": "string" },
+    "p_hot": { "type": "number", "min": 0, "max": 1 },
+    "p_cold": { "type": "number", "min": 0, "max": 1 },
+    "e_hot": { "type": "number", "min": 1 },
+    "e_cold": { "type": "number", "min": 1 },
+    "t_lambda": { "type": "number", "min": 1 },
+    "std_hot": { "type": "number", "min": 0 },
+    "std_cold": { "type": "number", "min": 0 },
+    "std_weighted": { "type": "number", "min": 0 },
+    "p95_hot": { "type": "number", "min": 1 },
+    "p95_cold": { "type": "number", "min": 1 },
+    "max_hot": { "type": "integer", "min": 1 },
+    "max_cold": { "type": "integer", "min": 1 },
+    "rank_full": { "type": "boolean" },
+    "n_distinct_cols": { "type": "integer", "min": 1 },
+    "n_hot_cols": { "type": "integer", "min": 0 },
+    "n_cold_cols": { "type": "integer", "min": 0 },
+    "n_shared_cols": { "type": "integer", "min": 0 },
+    "trials": { "type": "integer", "min": 1 }
+  },
+  "invariants": [
+    {
+      "kind": "sum_equals",
+      "fields": ["p_hot", "p_cold"],
+      "value": 1.0,
+      "tolerance": 1e-6
+    },
+    {
+      "kind": "sum_equals",
+      "fields": ["n_hot_cols", "n_cold_cols", "n_shared_cols"],
+      "value": 10.0,
+      "tolerance": 1e-6
+    }
+  ],
+  "max_result_bytes": 65536,
+  "requires": ["numpy"]
+}

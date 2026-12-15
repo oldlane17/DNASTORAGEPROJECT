@@ -95,8 +95,8 @@ def main() -> int:
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     print(f"Wrote {out_path} ({len(rows)} jobs, code_ref={code_ref})")
-    print(f"Apply locally:  npx wrangler d1 execute volunteer-compute --local --file {out_path}")
-    print(f"Apply remotely: npx wrangler d1 execute volunteer-compute --remote --file {out_path}")
+    print(f"Apply locally:  npx.cmd wrangler d1 execute volunteer-compute --local --file {out_path}")
+    print(f"Apply remotely: npx.cmd wrangler d1 execute volunteer-compute --remote --file {out_path}")
     return 0
 
 

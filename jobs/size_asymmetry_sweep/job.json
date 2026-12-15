@@ -1,0 +1,56 @@
+{
+  "job_type": "size_asymmetry_sweep",
+  "description": "Evaluate encoding strategies under asymmetric file sizes at fixed total length k and budget n",
+  "quorum": 2,
+  "claim_ttl_seconds": 300,
+  "min_seconds": 0,
+  "expected_seconds": 3,
+  "priority": 0,
+  "deterministic": true,
+  "compare_fields": [
+    "t_lambda",
+    "e_hottest",
+    "e_coldest",
+    "std_weighted",
+    "rank_full"
+  ],
+  "tolerance": 1e-6,
+  "output_schema": {
+    "f": { "type": "integer", "min": 2 },
+    "k_total": { "type": "integer", "min": 2 },
+    "encoding_mode": { "type": "string" },
+    "size_ratio": { "type": "number", "min": 1 },
+    "p_top": { "type": "number", "min": 0, "max": 1 },
+    "p_rest": { "type": "number", "min": 0, "max": 1 },
+    "t_lambda": { "type": "number", "min": 1 },
+    "e_hottest": { "type": "number", "min": 1 },
+    "e_coldest": { "type": "number", "min": 1 },
+    "std_weighted": { "type": "number", "min": 0 },
+    "p95_weighted": { "type": "number", "min": 1 },
+    "per_file_e": { "type": "array", "items": "number", "max_length": 64 },
+    "per_file_std": { "type": "array", "items": "number", "max_length": 64 },
+    "per_file_sizes": { "type": "array", "items": "integer", "max_length": 64 },
+    "rank_full": { "type": "boolean" },
+    "trials": { "type": "integer", "min": 1 }
+  },
+  "invariants": [
+    {
+      "kind": "sum_equals",
+      "fields": ["p_top", "p_rest"],
+      "value": 1.0,
+      "tolerance": 1e-6
+    },
+    {
+      "kind": "length_equals_param",
+      "field": "per_file_e",
+      "param": "f"
+    },
+    {
+      "kind": "length_equals_param",
+      "field": "per_file_sizes",
+      "param": "f"
+    }
+  ],
+  "max_result_bytes": 65536,
+  "requires": ["numpy"]
+}

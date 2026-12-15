@@ -1,0 +1,55 @@
+{
+  "job_type": "sitemap_registry",
+  "description": "Two-stage sitemap.xml registry experiment comparing ordering-only vs ordering + hot encoding",
+  "quorum": 2,
+  "claim_ttl_seconds": 300,
+  "min_seconds": 0,
+  "expected_seconds": 4,
+  "priority": 0,
+  "deterministic": true,
+  "compare_fields": [
+    "t_lambda",
+    "reg_weighted",
+    "data_weighted",
+    "std_weighted",
+    "hot_encoded"
+  ],
+  "tolerance": 1e-6,
+  "output_schema": {
+    "f": { "type": "integer", "min": 2 },
+    "variant": { "type": "string" },
+    "hot_encoded": { "type": "boolean" },
+    "reg_weighted": { "type": "number", "min": 1 },
+    "data_weighted": { "type": "number", "min": 1 },
+    "t_lambda": { "type": "number", "min": 2 },
+    "e_hottest": { "type": "number", "min": 2 },
+    "e_coldest": { "type": "number", "min": 2 },
+    "std_weighted": { "type": "number", "min": 0 },
+    "p95_weighted": { "type": "number", "min": 2 },
+    "per_file_e_reg": { "type": "array", "items": "number", "max_length": 64 },
+    "per_file_e_data": { "type": "array", "items": "number", "max_length": 64 },
+    "per_file_e_total": { "type": "array", "items": "number", "max_length": 64 },
+    "per_file_std_total": { "type": "array", "items": "number", "max_length": 64 },
+    "sitemap_order": { "type": "array", "items": "integer", "max_length": 64 },
+    "trials": { "type": "integer", "min": 1 }
+  },
+  "invariants": [
+    {
+      "kind": "length_equals_param",
+      "field": "per_file_e_reg",
+      "param": "f"
+    },
+    {
+      "kind": "length_equals_param",
+      "field": "per_file_e_data",
+      "param": "f"
+    },
+    {
+      "kind": "length_equals_param",
+      "field": "per_file_e_total",
+      "param": "f"
+    }
+  ],
+  "max_result_bytes": 65536,
+  "requires": ["numpy"]
+}

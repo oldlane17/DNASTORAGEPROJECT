@@ -1,0 +1,435 @@
+"""
+Volunteer-compute job for general f-file hot/warm/cold DNA storage encoding.
+
+Supports arbitrary numbers of files f >= 2, arbitrary per-file sizes, and
+arbitrary individual demand probabilities lambdas = (lambda_1, ..., lambda_f).
+
+Encoding modes over GF(2):
+  - "individual":         disjoint file-dedicated blocks, even parity split
+  - "demand_weighted":    disjoint file-dedicated blocks, parity allocated by lambda_i
+  - "together":           joint encoding with systematic + mixed XOR columns over all files
+  - "hybrid":             per-file parity + `shared_strands` mixed XOR columns across files
+  - "temperature_tiered": hot files (> 1/f) get dedicated parity + optional shared bridge
+
+Abundance modes:
+  - "uniform":          every strand j sampled with probability 1/n
+  - "demand_weighted":  strand sampling probability boosted for hotter files
+
+Conforms to SHARED_CODE/JOB_SPEC.md:
+  - Single entry point: run(params: dict) -> dict
+  - Pure computation, no network/file I/O
+  - Deterministic given params["seed"]
+"""
+
+import numpy as np
+
+
+def _as_int(params: dict, key: str, default: int = 0) -> int:
+    val = params.get(key, default)
+    return int(val) if val != "" else int(default)
+
+
+def _as_float(params: dict, key: str, default: float = 0.0) -> float:
+    val = params.get(key, default)
+    return float(val) if val != "" else float(default)
+
+
+def _parse_int_list(raw: str) -> list[int]:
+    return [int(x.strip()) for x in str(raw).replace(";", "|").split("|") if x.strip()]
+
+
+def _parse_float_list(raw: str) -> list[float]:
+    vals = [float(x.strip()) for x in str(raw).replace(";", "|").split("|") if x.strip()]
+    total = sum(vals)
+    if total <= 0:
+        raise ValueError("lambdas must sum to a positive value")
+    return [v / total for v in vals]
+
+
+def _cols_to_masks(G: np.ndarray) -> list[int]:
+    k, n = G.shape
+    masks = []
+    for j in range(n):
+        m = 0
+        for i in range(k):
+            if int(G[i, j]) & 1:
+                m |= 1 << i
+        masks.append(m)
+    return masks
+
+
+def _recoverable_coords_mask(col_masks: list[int], k: int) -> int:
+    """Bitmask of coordinates r in [0, k-1] where e_r in col_span(S) over GF(2)."""
+    m = len(col_masks)
+    if m == 0:
+        return 0
+
+    rows = [0] * k
+    rhs = [1 << i for i in range(k)]
+    for j, cm in enumerate(col_masks):
+        bit_j = 1 << j
+        x = cm
+        while x:
+            lsb = x & -x
+            i = lsb.bit_length() - 1
+            rows[i] |= bit_j
+            x ^= lsb
+
+    pivot_row = 0
+    for j in range(m):
+        if pivot_row >= k:
+            break
+        bit_j = 1 << j
+        found = -1
+        for i in range(pivot_row, k):
+            if rows[i] & bit_j:
+                found = i
+                break
+        if found == -1:
+            continue
+        if found != pivot_row:
+            rows[pivot_row], rows[found] = rows[found], rows[pivot_row]
+            rhs[pivot_row], rhs[found] = rhs[found], rhs[pivot_row]
+        pr_val = rows[pivot_row]
+        pr_rhs = rhs[pivot_row]
+        for i in range(k):
+            if i != pivot_row and (rows[i] & bit_j):
+                rows[i] ^= pr_val
+                rhs[i] ^= pr_rhs
+        pivot_row += 1
+
+    forbidden = 0
+    for i in range(pivot_row, k):
+        forbidden |= rhs[i]
+    return (~forbidden) & ((1 << k) - 1)
+
+
+def _matrix_rank_gf2(col_masks: list[int], k: int) -> int:
+    basis = {}
+    for cm in col_masks:
+        x = cm
+        while x:
+            msb = x.bit_length() - 1
+            if msb in basis:
+                x ^= basis[msb]
+            else:
+                basis[msb] = x
+                break
+    return len(basis)
+
+
+def _file_ranges(file_sizes: list[int]) -> list[tuple[int, int]]:
+    ranges = []
+    pos = 0
+    for s in file_sizes:
+        ranges.append((pos, pos + s))
+        pos += s
+    return ranges
+
+
+def _block_parity_cols(k: int, start: int, size: int, n_extra: int, rng: np.random.Generator) -> list[np.ndarray]:
+    cols = []
+    if n_extra <= 0 or size <= 0:
+        return cols
+    seen: set[tuple[int, ...]] = set()
+    if size >= 2:
+        c = np.zeros(k, dtype=np.int8)
+        c[start : start + size] = 1
+        cols.append(c)
+        seen.add(tuple(int(v) for v in c[start : start + size]))
+    max_unique = max(0, (1 << size) - 1 - size)
+    while len(cols) < n_extra:
+        vec = rng.integers(0, 2, size=size, dtype=np.int8)
+        if int(vec.sum()) < 2 and size >= 2:
+            i1, i2 = rng.choice(size, size=2, replace=False)
+            vec[i1] = 1
+            vec[i2] = 1
+        if int(vec.sum()) == 0:
+            vec[0] = 1
+        key = tuple(int(v) for v in vec)
+        if len(seen) < max_unique and key in seen:
+            continue
+        seen.add(key)
+        c = np.zeros(k, dtype=np.int8)
+        c[start : start + size] = vec
+        cols.append(c)
+    return cols
+
+
+def _mixed_parity_cols(
+    k: int,
+    ranges: list[tuple[int, int]],
+    active_files: list[int],
+    n_mixed: int,
+    rng: np.random.Generator,
+) -> list[np.ndarray]:
+    cols = []
+    if n_mixed <= 0 or len(active_files) < 2:
+        return cols
+    seen: set[tuple[int, ...]] = set()
+    c_all = np.zeros(k, dtype=np.int8)
+    for fi in active_files:
+        s, e = ranges[fi]
+        c_all[s:e] = 1
+    cols.append(c_all)
+    seen.add(tuple(int(v) for v in c_all))
+
+    max_unique = 1
+    for fi in active_files:
+        s, e = ranges[fi]
+        max_unique *= (1 << (e - s)) - 1
+
+    while len(cols) < n_mixed:
+        c = np.zeros(k, dtype=np.int8)
+        for fi in active_files:
+            s, e = ranges[fi]
+            size = e - s
+            vec = rng.integers(0, 2, size=size, dtype=np.int8)
+            if int(vec.sum()) == 0:
+                vec[rng.integers(0, size)] = 1
+            c[s:e] = vec
+        key = tuple(int(v) for v in c)
+        if len(seen) < max_unique and key in seen:
+            continue
+        seen.add(key)
+        cols.append(c)
+    return cols
+
+
+def _hamilton_apportion(total: int, weights: list[float]) -> list[int]:
+    """Apportion non-negative integer `total` proportionally to `weights` (largest remainder)."""
+    if total <= 0:
+        return [0] * len(weights)
+    w_sum = sum(weights)
+    if w_sum <= 0:
+        base, rem = divmod(total, len(weights))
+        return [base + (1 if i < rem else 0) for i in range(len(weights))]
+    exact = [total * w / w_sum for w in weights]
+    floors = [int(np.floor(x)) for x in exact]
+    rem = total - sum(floors)
+    order = sorted(range(len(weights)), key=lambda i: exact[i] - floors[i], reverse=True)
+    for idx in order[:rem]:
+        floors[idx] += 1
+    return floors
+
+
+def build_generator_matrix(
+    file_sizes: list[int],
+    lambdas: list[float],
+    n: int,
+    encoding_mode: str,
+    shared_strands: int,
+    seed: int,
+) -> tuple[np.ndarray, list[float]]:
+    """
+    Build k x n GF(2) generator matrix G and per-column file-affinity weights.
+    """
+    f = len(file_sizes)
+    k = sum(file_sizes)
+    if n < k:
+        raise ValueError(f"n ({n}) must be >= sum(file_sizes) ({k})")
+
+    ranges = _file_ranges(file_sizes)
+    rng = np.random.default_rng(seed + 1000003)
+
+    cols: list[np.ndarray] = []
+    col_weights: list[float] = []
+
+    # Systematic identity columns
+    for fi, (s, e) in enumerate(ranges):
+        for r in range(s, e):
+            vec = np.zeros(k, dtype=np.int8)
+            vec[r] = 1
+            cols.append(vec)
+            col_weights.append(lambdas[fi])
+
+    extra = n - k
+    all_files = list(range(f))
+    threshold = 1.0 / f
+    hot_files = [i for i, lam in enumerate(lambdas) if lam > threshold]
+    if not hot_files:
+        hot_files = [int(np.argmax(lambdas))]
+
+    if encoding_mode == "individual":
+        alloc = _hamilton_apportion(extra, [1.0] * f)
+        for fi, (s, e) in enumerate(ranges):
+            pcols = _block_parity_cols(k, s, e - s, alloc[fi], rng)
+            cols.extend(pcols)
+            col_weights.extend([lambdas[fi]] * len(pcols))
+
+    elif encoding_mode == "demand_weighted":
+        alloc = _hamilton_apportion(extra, lambdas)
+        for fi, (s, e) in enumerate(ranges):
+            pcols = _block_parity_cols(k, s, e - s, alloc[fi], rng)
+            cols.extend(pcols)
+            col_weights.extend([lambdas[fi]] * len(pcols))
+
+    elif encoding_mode == "together":
+        mcols = _mixed_parity_cols(k, ranges, all_files, extra, rng)
+        avg_w = float(np.mean(lambdas))
+        cols.extend(mcols)
+        col_weights.extend([avg_w] * len(mcols))
+
+    elif encoding_mode == "hybrid":
+        n_mixed = max(0, min(extra, shared_strands if shared_strands >= 0 else extra // 2))
+        rem = extra - n_mixed
+        alloc = _hamilton_apportion(rem, lambdas)
+        for fi, (s, e) in enumerate(ranges):
+            pcols = _block_parity_cols(k, s, e - s, alloc[fi], rng)
+            cols.extend(pcols)
+            col_weights.extend([lambdas[fi]] * len(pcols))
+        mcols = _mixed_parity_cols(k, ranges, all_files, n_mixed, rng)
+        avg_w = float(np.mean(lambdas))
+        cols.extend(mcols)
+        col_weights.extend([avg_w] * len(mcols))
+
+    elif encoding_mode == "temperature_tiered":
+        # Give hot files (> 1/f) extra dedicated parity; share remainder across all files
+        n_mixed = max(0, min(extra, shared_strands if shared_strands >= 0 else extra // 3))
+        rem = extra - n_mixed
+        tier_weights = [lambdas[i] * (2.0 if i in hot_files else 1.0) for i in range(f)]
+        alloc = _hamilton_apportion(rem, tier_weights)
+        for fi, (s, e) in enumerate(ranges):
+            pcols = _block_parity_cols(k, s, e - s, alloc[fi], rng)
+            cols.extend(pcols)
+            col_weights.extend([lambdas[fi]] * len(pcols))
+        mcols = _mixed_parity_cols(k, ranges, all_files, n_mixed, rng)
+        avg_w = float(np.mean(lambdas))
+        cols.extend(mcols)
+        col_weights.extend([avg_w] * len(mcols))
+
+    else:
+        raise ValueError(f"Unsupported encoding_mode: {encoding_mode!r}")
+
+    return np.column_stack(cols), col_weights
+
+
+def _sampling_probs(n: int, col_weights: list[float], abundance_mode: str, abundance_alpha: float) -> np.ndarray:
+    if abundance_mode == "uniform" or abundance_alpha == 0.0:
+        return np.full(n, 1.0 / n, dtype=np.float64)
+    if abundance_mode == "demand_weighted":
+        raw = np.array([max(w, 1e-6) ** abundance_alpha for w in col_weights], dtype=np.float64)
+        return raw / raw.sum()
+    raise ValueError(f"Unsupported abundance_mode: {abundance_mode!r}")
+
+
+def simulate_multi_file(
+    G: np.ndarray,
+    file_sizes: list[int],
+    probs: np.ndarray,
+    trials: int,
+    seed: int,
+) -> np.ndarray:
+    """Return array tau of shape (f, trials) giving recovery draw counts per file."""
+    k, n = G.shape
+    f = len(file_sizes)
+    col_masks = _cols_to_masks(G)
+
+    file_masks = []
+    pos = 0
+    for s in file_sizes:
+        file_masks.append(((1 << s) - 1) << pos)
+        pos += s
+
+    span_cache: dict[int, int] = {0: 0}
+    rng = np.random.default_rng(seed)
+    cdf = np.cumsum(probs)
+    cdf[-1] = 1.0
+
+    tau = np.empty((f, trials), dtype=np.int64)
+    all_done_bits = (1 << f) - 1
+
+    for t in range(trials):
+        seen_idx_mask = 0
+        seen_cols: list[int] = []
+        done_bits = 0
+        steps = 0
+
+        while done_bits != all_done_bits:
+            j = int(np.searchsorted(cdf, rng.random(), side="right"))
+            if j >= n:
+                j = n - 1
+            steps += 1
+            bit = 1 << j
+            if not (seen_idx_mask & bit):
+                seen_idx_mask |= bit
+                seen_cols.append(col_masks[j])
+                rec_mask = span_cache.get(seen_idx_mask)
+                if rec_mask is None:
+                    rec_mask = _recoverable_coords_mask(seen_cols, k)
+                    span_cache[seen_idx_mask] = rec_mask
+
+                for fi in range(f):
+                    fbit = 1 << fi
+                    if not (done_bits & fbit) and (rec_mask & file_masks[fi]) == file_masks[fi]:
+                        tau[fi, t] = steps
+                        done_bits |= fbit
+
+    return tau
+
+
+def run(params: dict) -> dict:
+    """Single entry point required by worker.py / JOB_SPEC.md."""
+    seed = _as_int(params, "seed", 42)
+    file_sizes = _parse_int_list(params.get("file_sizes", "2|2|2|2"))
+    lambdas = _parse_float_list(params.get("lambdas", "0.6|0.2|0.12|0.08"))
+    n = _as_int(params, "n", 12)
+    encoding_mode = str(params.get("encoding_mode", "individual")).strip().lower()
+    abundance_mode = str(params.get("abundance_mode", "uniform")).strip().lower()
+    abundance_alpha = _as_float(params, "abundance_alpha", 0.5)
+    shared_strands = _as_int(params, "shared_strands", 2)
+    trials = _as_int(params, "trials", 1000)
+
+    f = len(file_sizes)
+    if f < 2 or len(lambdas) != f:
+        raise ValueError("file_sizes and lambdas must have the same length f >= 2")
+
+    k = sum(file_sizes)
+    G, col_weights = build_generator_matrix(
+        file_sizes=file_sizes,
+        lambdas=lambdas,
+        n=n,
+        encoding_mode=encoding_mode,
+        shared_strands=shared_strands,
+        seed=seed,
+    )
+    probs = _sampling_probs(n, col_weights, abundance_mode, abundance_alpha)
+    col_masks = _cols_to_masks(G)
+    rank_full = _matrix_rank_gf2(col_masks, k) == k
+
+    tau = simulate_multi_file(G, file_sizes, probs, trials, seed)
+
+    per_file_e = [round(float(np.mean(tau[i])), 9) for i in range(f)]
+    per_file_std = [round(float(np.std(tau[i])), 9) for i in range(f)]
+    per_file_p95 = [round(float(np.percentile(tau[i], 95)), 9) for i in range(f)]
+    per_file_max = [int(np.max(tau[i])) for i in range(f)]
+
+    t_lambda = sum(lambdas[i] * float(np.mean(tau[i])) for i in range(f))
+    std_weighted = sum(lambdas[i] * float(np.std(tau[i])) for i in range(f))
+    p95_weighted = sum(lambdas[i] * float(np.percentile(tau[i], 95)) for i in range(f))
+
+    hot_idx = int(np.argmax(lambdas))
+    cold_idx = int(np.argmin(lambdas))
+    p_top = round(float(lambdas[hot_idx]), 9)
+    p_rest = round(1.0 - p_top, 9)
+
+    return {
+        "f": int(f),
+        "encoding_mode": encoding_mode,
+        "abundance_mode": abundance_mode,
+        "p_top": p_top,
+        "p_rest": p_rest,
+        "t_lambda": round(t_lambda, 9),
+        "e_hottest": per_file_e[hot_idx],
+        "e_coldest": per_file_e[cold_idx],
+        "std_weighted": round(std_weighted, 9),
+        "p95_weighted": round(p95_weighted, 9),
+        "max_worst": int(max(per_file_max)),
+        "per_file_e": per_file_e,
+        "per_file_std": per_file_std,
+        "per_file_p95": per_file_p95,
+        "lambdas_norm": [round(x, 9) for x in lambdas],
+        "rank_full": bool(rank_full),
+        "n_distinct_cols": int(len(set(col_masks))),
+        "trials": int(trials),
+    }

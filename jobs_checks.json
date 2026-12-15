@@ -1,0 +1,51 @@
+{
+    "cnn_dna_compression":
+        {
+            "checked": true,
+            "seeded": true, 
+            "sql_file_generated": true
+        },
+    "composite_dna_alphabet":
+        {
+            "checked": true,
+            "seeded": true,
+            "sql_file_generated": true
+        },
+    "indel_channel_stability":
+        {
+            "checked": true,
+            "seeded": true,
+            "sql_file_generated": true
+        },
+    "multi_file_encoding":
+        {
+            "checked": true,
+            "seeded": true, 
+            "sql_file_generated": true
+        },
+    "sitemap_cache_hit":
+        {
+            "checked": true,
+            "seeded": true, 
+            "sql_file_generated": true
+        },
+    "sitemap_registry":
+        {
+            "checked": true,
+            "seeded": true, 
+            "sql_file_generated": true
+        },
+    "size_asymmetry_sweep":
+        {
+            "checked": true,
+            "seeded": true, 
+            "sql_file_generated": true
+        },
+    "two_file_encoding":
+        {
+            "checked": true,
+            "seeded": true, 
+            "sql_file_generated": true
+        }
+
+}

@@ -1,0 +1,37 @@
+{
+  "job_type": "cnn_dna_compression",
+  "description": "PyTorch CNN autoencoder image compression to DNA (2 bits/nt) measuring PSNR, compression ratio, GC content, and error stability",
+  "quorum": 2,
+  "claim_ttl_seconds": 300,
+  "min_seconds": 0,
+  "expected_seconds": 6,
+  "priority": 0,
+  "deterministic": true,
+  "compare_fields": [
+    "compression_ratio",
+    "mean_psnr_clean_db",
+    "mean_psnr_noisy_db",
+    "mean_gc_content",
+    "max_homopolymer_worst"
+  ],
+  "tolerance": 1e-6,
+  "output_schema": {
+    "latent_dim": { "type": "integer", "min": 1 },
+    "q_bits": { "type": "integer", "min": 2 },
+    "sub_rate": { "type": "number", "min": 0, "max": 1 },
+    "raw_nt": { "type": "integer", "min": 1 },
+    "compressed_nt": { "type": "integer", "min": 1 },
+    "compression_ratio": { "type": "number", "min": 1 },
+    "mean_mse_clean": { "type": "number", "min": 0 },
+    "mean_mse_noisy": { "type": "number", "min": 0 },
+    "mean_psnr_clean_db": { "type": "number", "min": 0, "max": 100 },
+    "mean_psnr_noisy_db": { "type": "number", "min": 0, "max": 100 },
+    "psnr_drop_db": { "type": "number", "min": -100, "max": 100 },
+    "mean_gc_content": { "type": "number", "min": 0, "max": 1 },
+    "max_homopolymer_worst": { "type": "integer", "min": 1 },
+    "n_images": { "type": "integer", "min": 1 }
+  },
+  "invariants": [],
+  "max_result_bytes": 65536,
+  "requires": ["numpy"]
+}

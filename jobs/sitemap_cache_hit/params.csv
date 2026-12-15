@@ -1,0 +1,12 @@
+seed,f,file_sizes,lambdas,variant,entries_per_chunk,reg_extra,data_n,abundance_alpha,cache_size,cache_hit_prob,trials
+601,4,2|2|2|2,0.65|0.20|0.10|0.05,baseline_unordered,1,2,12,0.0,1,0.9,1500
+601,4,2|2|2|2,0.65|0.20|0.10|0.05,ordered_uniform_encoding,1,2,12,0.0,0,0.0,1500
+601,4,2|2|2|2,0.65|0.20|0.10|0.05,ordered_uniform_encoding,1,2,12,0.0,1,0.5,1500
+601,4,2|2|2|2,0.65|0.20|0.10|0.05,ordered_uniform_encoding,1,2,12,0.0,1,0.9,1500
+601,4,2|2|2|2,0.65|0.20|0.10|0.05,ordered_uniform_encoding,1,2,12,0.0,2,0.9,1500
+601,4,2|2|2|2,0.65|0.20|0.10|0.05,ordered_hot_encoding,1,2,12,0.5,0,0.0,1500
+601,4,2|2|2|2,0.65|0.20|0.10|0.05,ordered_hot_encoding,1,2,12,0.5,1,0.5,1500
+601,4,2|2|2|2,0.65|0.20|0.10|0.05,ordered_hot_encoding,1,2,12,0.5,1,0.9,1500
+601,4,2|2|2|2,0.65|0.20|0.10|0.05,ordered_hot_encoding,1,2,12,0.5,2,0.9,1500
+601,4,2|2|2|2,0.85|0.08|0.04|0.03,ordered_uniform_encoding,1,2,12,0.0,1,0.95,1500
+601,4,2|2|2|2,0.85|0.08|0.04|0.03,ordered_hot_encoding,1,2,12,0.5,1,0.95,1500
