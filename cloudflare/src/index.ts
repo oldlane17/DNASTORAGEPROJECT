@@ -13,7 +13,7 @@ export interface Env {
 }
 
 // Rate limits (D1-based)
-const MAX_CLAIMS_PER_IP_PER_HOUR = 30;
+const MAX_CLAIMS_PER_IP_PER_HOUR = 90;
 const MAX_ACTIVE_CLAIMS_PER_VOLUNTEER = 3;
 const MAX_DISTINCT_VOLUNTEERS_PER_IP_PER_DAY = 10;
 const RATE_LIMIT_RETRY_AFTER_SECONDS = 300;
