@@ -13,9 +13,10 @@ storage robustness sweep. Integrates the CNN pipeline:
        - GC content and max homopolymer run length
        - clean vs noisy reconstruction MSE and PSNR (dB)
 
-Conforms to SHARED_CODE/JOB_SPEC.md:
+Conforms to docs/JOB_SPEC.md (self-contained for worker.py execution;
+evaluates 2-bit/nt DNA mapping with GC & homopolymer constraints from Ch. 1):
   - Single entry point: run(params: dict) -> dict
-  - Self-contained (no imports outside SHARED_CODE)
+  - Pure computation, no network/file I/O
   - Deterministic given params["seed"]
 """
 

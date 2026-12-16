@@ -1064,8 +1064,10 @@ async function handleAboutPage(env: Env): Promise<Response> {
       <h2>Research Purpose &amp; Architecture</h2>
       <p>
         Evaluating encoding schemes, error profiles, and parameter sweeps for DNA data storage often requires thousands of
-        independent simulation runs—far more compute hours than a single workstation can finish quickly. Instead of renting
-        centralized servers, this coordinator partitions each sweep into small, self-contained jobs.
+        independent simulation runs—far more compute hours than a single workstation can finish quickly. Grounded in the
+        mathematical framework of <em>Coding Theory Meets Molecular Biology</em> (synchronization channels, sequence
+        reconstruction, and the coded coupon collector / file-retrieval hyperbolic bound), this coordinator partitions
+        each sweep into small, self-contained jobs, prioritizing individual vs. mutual vs. hybrid encoding comparisons first.
       </p>
       <div class="steps">
         <div class="step">

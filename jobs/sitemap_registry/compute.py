@@ -25,7 +25,8 @@ Variants (`variant`):
       Hot files placed HIGHER in sitemap.xml AND given hot encoding
       (demand-weighted parity strands + optional demand-weighted strand abundance).
 
-Conforms to SHARED_CODE/JOB_SPEC.md:
+Conforms to docs/JOB_SPEC.md (self-contained for worker.py execution;
+mathematical core mirrored in dna_storage/coupon_collector.py, Ch. 8 Sec. 8.4-8.5):
   - Single entry point: run(params: dict) -> dict
   - Pure computation, no network/file I/O
   - Deterministic given params["seed"]

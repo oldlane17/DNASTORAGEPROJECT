@@ -11,7 +11,8 @@ together, and hybrid GF(2) encodings under two physical DNA channel faults:
 Always checks recoverability of the surviving pool first, so unrecoverable
 loss events are recorded accurately in success rates instead of looping forever.
 
-Conforms to SHARED_CODE/JOB_SPEC.md:
+Conforms to docs/JOB_SPEC.md (self-contained for worker.py execution;
+mathematical core mirrored in dna_storage/coupon_collector.py, Ch. 8 Sec. 8.5.2):
   - Single entry point: run(params: dict) -> dict
   - Pure computation, no network/file I/O
   - Deterministic given params["seed"]

@@ -42,8 +42,31 @@ Large parameter sweeps and simulation experiments often need more compute hours 
 
 ---
 
-Check live stats and total compute hours at:
+Check live stats, jobs so far, and total compute hours at:
+- `GET https://dnastorage.oldlane17.com/` (Live overview & job progress)
 - `GET https://dnastorage.oldlane17.com/stats`
+- `GET https://dnastorage.oldlane17.com/jobs`
 - `GET https://dnastorage.oldlane17.com/badge.json`
+
+---
+
+## Mathematical Foundation
+
+The simulations and coding-theory tools in this repository are consolidated in [`dna_storage/`](dna_storage/__init__.py) around the lecture notes *Coding Theory Meets Molecular Biology: Mathematical Foundations for DNA-Based Data Storage* (Daniella Bar-Lev, Fall 2026):
+
+- **Chapters 1–2 (`dna_storage/metrics.py`):** DNA alphabets, Hamming metric, LCS/SCS dynamic programming & identity, Levenshtein ($d_L$), Edit ($d_E$), and Fixed-Length Levenshtein ($d_{\text{FLL}}$) distances.
+- **Chapters 3–5 (`dna_storage/sync_channels.py`):** Insertion/deletion balls ($I_q(n,t)$, $|D_1(x)|=r(x)$, binary-derivative $|D_2(x)|$), Kulkarni–Kiyavash single-deletion upper bound, and binary Varshamov–Tenengolts ($\text{VT}_a(n)$) deletion/insertion decoders.
+- **Chapters 6–7 (`dna_storage/retrieval.py`):** Unordered-set channel & indexed MDS codes, $(e,d)$-clustering-correcting codes (1-bit construction), Type-A confusability, Yaakobi–Bruck 7-read Hamming reconstruction, and 2-/3-read deletion reconstruction.
+- **Chapter 8 (`dna_storage/coupon_collector.py`):** Coded coupon collector problem, random access & recovery balance ($\sum_j \mathbb{E}[\tilde{\tau}_j(G)] = nk$), file retrieval (individual / file-dedicated vs. together vs. hybrid GF(2) encodings), the hyperbolic bound ($\sum_i s_i / E_i \le 1$), Vlachos–Bar-Lev mixed-column threshold ($(k-2)/2$), and nonuniform abundance / dropout channels.
+
+Verify the mathematical core and cross-check all `jobs/*/compute.py` workers with:
+```bash
+python tools/verify_lecture_math.py
+```
+
+Analyze completed results against Chapter 8 theoretical bounds with:
+```bash
+python tools/analyze_results.py --results-dir ../resultsDNASTORAGE/results
+```
 
 

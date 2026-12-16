@@ -13,7 +13,8 @@ multinomial distribution perturbed by substitution noise `sub_rate`, then
 decodes via exact maximum-likelihood (log-probability matching) over the
 active alphabet.
 
-Conforms to SHARED_CODE/JOB_SPEC.md:
+Conforms to docs/JOB_SPEC.md (self-contained for worker.py execution;
+models composite DNA letters from Ch. 1 Sec. 1.1.2 / Anavy et al. [AVA+19]):
   - Single entry point: run(params: dict) -> dict
   - Pure computation, no network/file I/O
   - Deterministic given params["seed"]

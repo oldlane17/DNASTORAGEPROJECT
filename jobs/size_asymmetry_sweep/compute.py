@@ -5,7 +5,8 @@ Sweeps asymmetric file sizes (e.g., tiny hot file vs large cold files) at fixed
 total information length k and strand budget n, across demand distributions and
 encoding modes over GF(2).
 
-Conforms to SHARED_CODE/JOB_SPEC.md:
+Conforms to docs/JOB_SPEC.md (self-contained for worker.py execution;
+mathematical core mirrored in dna_storage/coupon_collector.py, Ch. 8 Sec. 8.4):
   - Single entry point: run(params: dict) -> dict
   - Pure computation, no network/file I/O
   - Deterministic given params["seed"]

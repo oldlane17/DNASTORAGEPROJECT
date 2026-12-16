@@ -6,7 +6,8 @@ Compares three encoding modes over GF(2):
   - "together":   joint encoding with systematic columns + mixed hot/cold XOR columns
   - "hybrid":     dedicated hot and cold blocks plus `shared_strands` mixed XOR columns
 
-Conforms to SHARED_CODE/JOB_SPEC.md:
+Conforms to docs/JOB_SPEC.md (self-contained for worker.py execution;
+mathematical core mirrored in dna_storage/coupon_collector.py, Ch. 8 Sec. 8.4):
   - Single entry point: run(params: dict) -> dict
   - Pure computation, no network/file I/O
   - Deterministic given params["seed"]
