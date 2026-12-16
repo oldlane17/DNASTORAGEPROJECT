@@ -332,6 +332,111 @@ def _build_G(
     return np.column_stack(cols)
 
 
+def _simulate_large_f(
+    file_sizes: list[int],
+    lambdas: list[float],
+    n: int,
+    encoding_mode: str,
+    shared_strands: int,
+    dropout_rate: float,
+    permanent_loss: int,
+    trials: int,
+    seed: int,
+) -> tuple[list[int], list[int], int, int, int, int]:
+    """Fast vectorized simulator for OS-scale f > 1000 under dropout and permanent loss."""
+    f = len(file_sizes)
+    k = sum(file_sizes)
+    if n < k:
+        raise ValueError(f"n ({n}) must be >= sum(file_sizes) ({k})")
+    extra = n - k
+    use_shared = encoding_mode in ("together", "hybrid", "systematic_repeat_hot")
+    n_shared = min(extra, max(0, shared_strands)) if use_shared else 0
+    ded_extra = extra - n_shared
+
+    if encoding_mode in ("individual", "together"):
+        weights = [1.0] * f
+    elif encoding_mode == "cold_heavy_parity":
+        weights = [1.0 / max(lam, 1e-6) for lam in lambdas]
+    else:
+        weights = list(lambdas)
+
+    alloc = _hamilton_apportion(ded_extra, weights)
+    block_lens = np.array([file_sizes[i] + alloc[i] for i in range(f)], dtype=np.int64)
+    strand_to_file = np.repeat(np.arange(f, dtype=np.int64), block_lens)
+    if n_shared > 0:
+        strand_to_file = np.concatenate([strand_to_file, np.full(n_shared, f, dtype=np.int64)])
+
+    hot_idx = int(np.argmax(lambdas))
+    cold_idx = int(np.argmin(lambdas))
+    rng = np.random.default_rng(seed)
+
+    hot_times: list[int] = []
+    cold_times: list[int] = []
+    hot_ok = 0
+    cold_ok = 0
+    both_ok = 0
+    wasted_total = 0
+
+    for _ in range(trials):
+        if permanent_loss > 0:
+            lost = rng.choice(n, size=permanent_loss, replace=False)
+            surv_mask = np.ones(n, dtype=bool)
+            surv_mask[lost] = False
+            surv_files = strand_to_file[surv_mask]
+        else:
+            surv_files = strand_to_file
+
+        m_surv = len(surv_files)
+        hot_pos = np.nonzero(surv_files == hot_idx)[0]
+        cold_pos = np.nonzero(surv_files == cold_idx)[0]
+        shared_pos = np.nonzero(surv_files == f)[0]
+
+        can_hot = len(hot_pos) >= file_sizes[hot_idx] or (
+            n_shared > 0 and len(hot_pos) + len(shared_pos) >= file_sizes[hot_idx]
+        )
+        can_cold = len(cold_pos) >= file_sizes[cold_idx] or (
+            n_shared > 0 and len(cold_pos) + len(shared_pos) >= file_sizes[cold_idx]
+        )
+        if can_hot:
+            hot_ok += 1
+        if can_cold:
+            cold_ok += 1
+        if can_hot and can_cold:
+            both_ok += 1
+        if not (can_hot and can_cold):
+            continue
+
+        probs = np.full(m_surv, 1.0 / m_surv, dtype=np.float64)
+        t_exp = rng.exponential(float(m_surv), size=m_surv)
+        order = np.argsort(t_exp, kind="mergesort")
+        p_ord = probs[order]
+        p_rem = np.clip(np.cumsum(p_ord[::-1])[::-1], 1e-12, 1.0)
+        inter = rng.geometric(p_rem)
+        if dropout_rate > 0.0:
+            dropped = rng.negative_binomial(inter, 1.0 - dropout_rate)
+            inter_tot = inter + dropped
+            cum_wasted = np.cumsum(dropped, dtype=np.int64)
+        else:
+            inter_tot = inter
+            cum_wasted = np.zeros(m_surv, dtype=np.int64)
+        draw_at_rank = np.cumsum(inter_tot, dtype=np.int64)
+
+        arr = surv_files[order]
+        hot_ranks = np.nonzero(arr == hot_idx)[0]
+        cold_ranks = np.nonzero(arr == cold_idx)[0]
+        shared_ranks = np.nonzero(arr == f)[0]
+
+        r_hot = hot_ranks[file_sizes[hot_idx] - 1] if len(hot_ranks) >= file_sizes[hot_idx] else shared_ranks[file_sizes[hot_idx] - len(hot_ranks) - 1]
+        r_cold = cold_ranks[file_sizes[cold_idx] - 1] if len(cold_ranks) >= file_sizes[cold_idx] else shared_ranks[file_sizes[cold_idx] - len(cold_ranks) - 1]
+
+        hot_times.append(int(draw_at_rank[r_hot]))
+        cold_times.append(int(draw_at_rank[r_cold]))
+        r_both = max(int(r_hot), int(r_cold))
+        wasted_total += int(cum_wasted[r_both])
+
+    return hot_times, cold_times, hot_ok, cold_ok, both_ok, wasted_total
+
+
 def run(params: dict) -> dict:
     """Single entry point required by worker.py / JOB_SPEC.md."""
     seed = _as_int(params, "seed", 501)
@@ -350,102 +455,119 @@ def run(params: dict) -> dict:
     if permanent_loss >= n:
         raise ValueError("permanent_loss must be < n")
 
+
     f = len(file_sizes)
     k = sum(file_sizes)
     ins_rate = _as_float(params, "ins_rate", 0.0)
     del_rate = _as_float(params, "del_rate", 0.0)
     sub_rate = _as_float(params, "sub_rate", 0.0)
-    t_enc = time.perf_counter()
-    G = _build_G(file_sizes, lambdas, n, encoding_mode, shared_strands, seed)
-    encode_time_ms = (time.perf_counter() - t_enc) * 1000.0
-    col_masks = _cols_to_masks(G)
-
-    file_masks = []
-    pos = 0
-    for s in file_sizes:
-        file_masks.append(((1 << s) - 1) << pos)
-        pos += s
-
     hot_idx = int(np.argmax(lambdas))
     cold_idx = int(np.argmin(lambdas))
-    span_cache: dict[int, int] = {0: 0}
-    t_dec = time.perf_counter()
-    rng = np.random.default_rng(seed)
+    if f > 1000:
+        t_enc = time.perf_counter()
+        encode_time_ms = (time.perf_counter() - t_enc) * 1000.0
+        t_dec = time.perf_counter()
+        hot_times, cold_times, hot_ok, cold_ok, both_ok, wasted_total = _simulate_large_f(
+            file_sizes,
+            lambdas,
+            n,
+            encoding_mode,
+            shared_strands,
+            dropout_rate,
+            permanent_loss,
+            trials,
+            seed,
+        )
+    else:
+        t_enc = time.perf_counter()
+        G = _build_G(file_sizes, lambdas, n, encoding_mode, shared_strands, seed)
+        encode_time_ms = (time.perf_counter() - t_enc) * 1000.0
+        col_masks = _cols_to_masks(G)
 
-    hot_times: list[int] = []
-    cold_times: list[int] = []
-    both_ok = 0
-    hot_ok = 0
-    cold_ok = 0
-    wasted_total = 0
+        file_masks = []
+        pos = 0
+        for s in file_sizes:
+            file_masks.append(((1 << s) - 1) << pos)
+            pos += s
 
-    for _ in range(trials):
-        if permanent_loss > 0:
-            lost = set(int(x) for x in rng.choice(n, size=permanent_loss, replace=False))
-            surviving = [j for j in range(n) if j not in lost]
-        else:
-            surviving = list(range(n))
+        span_cache: dict[int, int] = {0: 0}
+        t_dec = time.perf_counter()
+        rng = np.random.default_rng(seed)
 
-        surv_key = 0
-        for j in surviving:
-            surv_key |= 1 << j
-        surv_rec = span_cache.get(surv_key)
-        if surv_rec is None:
-            surv_rec = _recoverable_coords_mask([col_masks[j] for j in surviving], k)
-            span_cache[surv_key] = surv_rec
+        hot_times = []
+        cold_times = []
+        both_ok = 0
+        hot_ok = 0
+        cold_ok = 0
+        wasted_total = 0
 
-        can_hot = (surv_rec & file_masks[hot_idx]) == file_masks[hot_idx]
-        can_cold = (surv_rec & file_masks[cold_idx]) == file_masks[cold_idx]
-        if can_hot:
-            hot_ok += 1
-        if can_cold:
-            cold_ok += 1
-        if can_hot and can_cold:
-            both_ok += 1
+        for _ in range(trials):
+            if permanent_loss > 0:
+                lost = set(int(x) for x in rng.choice(n, size=permanent_loss, replace=False))
+                surviving = [j for j in range(n) if j not in lost]
+            else:
+                surviving = list(range(n))
 
-        if not (can_hot or can_cold):
-            continue
+            surv_key = 0
+            for j in surviving:
+                surv_key |= 1 << j
+            surv_rec = span_cache.get(surv_key)
+            if surv_rec is None:
+                surv_rec = _recoverable_coords_mask([col_masks[j] for j in surviving], k)
+                span_cache[surv_key] = surv_rec
 
-        seen_idx_mask = 0
-        null_basis = [1 << r for r in range(k)]
-        all_k_mask = (1 << k) - 1
-        done_hot = not can_hot
-        done_cold = not can_cold
-        steps = 0
-        n_surv = len(surviving)
+            can_hot = (surv_rec & file_masks[hot_idx]) == file_masks[hot_idx]
+            can_cold = (surv_rec & file_masks[cold_idx]) == file_masks[cold_idx]
+            if can_hot:
+                hot_ok += 1
+            if can_cold:
+                cold_ok += 1
+            if can_hot and can_cold:
+                both_ok += 1
 
-        while not (done_hot and done_cold):
-            steps += 1
-            if rng.random() < dropout_rate:
-                wasted_total += 1
+            if not (can_hot or can_cold):
                 continue
-            j = surviving[int(rng.integers(0, n_surv))]
-            bit = 1 << j
-            if not (seen_idx_mask & bit):
-                seen_idx_mask |= bit
-                cm = col_masks[j]
-                pivot_idx = -1
-                for idx_v, v in enumerate(null_basis):
-                    if (v & cm).bit_count() & 1:
-                        pivot_idx = idx_v
-                        break
-                if pivot_idx == -1:
+
+            seen_idx_mask = 0
+            null_basis = [1 << r for r in range(k)]
+            all_k_mask = (1 << k) - 1
+            done_hot = not can_hot
+            done_cold = not can_cold
+            steps = 0
+            n_surv = len(surviving)
+
+            while not (done_hot and done_cold):
+                steps += 1
+                if rng.random() < dropout_rate:
+                    wasted_total += 1
                     continue
-                v0 = null_basis.pop(pivot_idx)
-                for idx_v in range(len(null_basis)):
-                    v = null_basis[idx_v]
-                    if (v & cm).bit_count() & 1:
-                        null_basis[idx_v] = v ^ v0
-                forbidden = 0
-                for v in null_basis:
-                    forbidden |= v
-                rec = (~forbidden) & all_k_mask
-                if not done_hot and (rec & file_masks[hot_idx]) == file_masks[hot_idx]:
-                    hot_times.append(steps)
-                    done_hot = True
-                if not done_cold and (rec & file_masks[cold_idx]) == file_masks[cold_idx]:
-                    cold_times.append(steps)
-                    done_cold = True
+                j = surviving[int(rng.integers(0, n_surv))]
+                bit = 1 << j
+                if not (seen_idx_mask & bit):
+                    seen_idx_mask |= bit
+                    cm = col_masks[j]
+                    pivot_idx = -1
+                    for idx_v, v in enumerate(null_basis):
+                        if (v & cm).bit_count() & 1:
+                            pivot_idx = idx_v
+                            break
+                    if pivot_idx == -1:
+                        continue
+                    v0 = null_basis.pop(pivot_idx)
+                    for idx_v in range(len(null_basis)):
+                        v = null_basis[idx_v]
+                        if (v & cm).bit_count() & 1:
+                            null_basis[idx_v] = v ^ v0
+                    forbidden = 0
+                    for v in null_basis:
+                        forbidden |= v
+                    rec = (~forbidden) & all_k_mask
+                    if not done_hot and (rec & file_masks[hot_idx]) == file_masks[hot_idx]:
+                        hot_times.append(steps)
+                        done_hot = True
+                    if not done_cold and (rec & file_masks[cold_idx]) == file_masks[cold_idx]:
+                        cold_times.append(steps)
+                        done_cold = True
 
     e_hot = float(np.mean(hot_times)) if hot_times else 0.0
     e_cold = float(np.mean(cold_times)) if cold_times else 0.0

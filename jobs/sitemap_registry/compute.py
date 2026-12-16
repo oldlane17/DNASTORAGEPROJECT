@@ -351,16 +351,16 @@ def _simulate_prefix_sitemap(
     cdf[-1] = 1.0
 
     prefix_masks = [(1 << (ch + 1)) - 1 for ch in range(n_chunks)]
-    span_cache: dict[int, int] = {0: 0}
-    tau_reg = np.empty((f, trials), dtype=np.int64)
-    all_done = (1 << f) - 1
+    chunk_tau = np.empty((n_chunks, trials), dtype=np.int64)
+    all_chunks_done = (1 << n_chunks) - 1
+    all_k_mask = (1 << k) - 1
 
     for t in range(trials):
         seen_idx_mask = 0
-        seen_cols: list[int] = []
-        done = 0
+        null_basis = [1 << r for r in range(k)]
+        done_chunks = 0
         steps = 0
-        while done != all_done:
+        while done_chunks != all_chunks_done:
             j = int(np.searchsorted(cdf, rng.random(), side="right"))
             if j >= reg_n:
                 j = reg_n - 1
@@ -368,19 +368,77 @@ def _simulate_prefix_sitemap(
             bit = 1 << j
             if not (seen_idx_mask & bit):
                 seen_idx_mask |= bit
-                seen_cols.append(col_masks[j])
-                rec = span_cache.get(seen_idx_mask)
-                if rec is None:
-                    rec = _recoverable_coords_mask(seen_cols, k)
-                    span_cache[seen_idx_mask] = rec
-                for fi in range(f):
-                    fbit = 1 << fi
-                    if not (done & fbit):
-                        pm = prefix_masks[chunk_of_file[fi]]
-                        if (rec & pm) == pm:
-                            tau_reg[fi, t] = steps
-                            done |= fbit
-    return tau_reg
+                cm = col_masks[j]
+                pivot_idx = -1
+                for idx_v, v in enumerate(null_basis):
+                    if (v & cm).bit_count() & 1:
+                        pivot_idx = idx_v
+                        break
+                if pivot_idx != -1:
+                    v0 = null_basis.pop(pivot_idx)
+                    for idx_v in range(len(null_basis)):
+                        v = null_basis[idx_v]
+                        if (v & cm).bit_count() & 1:
+                            null_basis[idx_v] = v ^ v0
+                    forbidden = 0
+                    for v in null_basis:
+                        forbidden |= v
+                    rec = (~forbidden) & all_k_mask
+                    for ch in range(n_chunks):
+                        cbit = 1 << ch
+                        if not (done_chunks & cbit) and (rec & prefix_masks[ch]) == prefix_masks[ch]:
+                            chunk_tau[ch, t] = steps
+                            done_chunks |= cbit
+    return chunk_tau[np.array(chunk_of_file, dtype=np.int64)]
+
+
+def _simulate_data_pool_large_f(
+    file_sizes: list[int],
+    lambdas: list[float],
+    data_n: int,
+    hot_encoded: bool,
+    abundance_alpha: float,
+    trials: int,
+    seed: int,
+) -> np.ndarray:
+    """Fast vectorized exact-order-statistic data pool simulator for OS-scale f > 1000."""
+    f = len(file_sizes)
+    k = sum(file_sizes)
+    if data_n < k:
+        raise ValueError(f"data_n ({data_n}) must be >= sum(file_sizes) ({k})")
+    extra = data_n - k
+    alloc = _hamilton_apportion(extra, lambdas if hot_encoded else [1.0] * f)
+    block_lens = np.array([file_sizes[i] + alloc[i] for i in range(f)], dtype=np.int64)
+    need = np.array(file_sizes, dtype=np.int64)
+    strand_to_file = np.repeat(np.arange(f, dtype=np.int64), block_lens)
+
+    if hot_encoded and abundance_alpha > 0.0:
+        f_w = np.array([max(l, 1e-6) ** abundance_alpha for l in lambdas], dtype=np.float64)
+        s_w = np.repeat(f_w, block_lens)
+        probs = s_w / s_w.sum()
+    else:
+        probs = np.full(data_n, 1.0 / data_n, dtype=np.float64)
+
+    block_start = np.zeros(f, dtype=np.int64)
+    if f > 1:
+        block_start[1:] = np.cumsum(block_lens[:-1])
+
+    rng = np.random.default_rng(seed + 300007)
+    tau_data = np.empty((f, trials), dtype=np.int64)
+    inv_probs = 1.0 / probs
+    for t in range(trials):
+        t_exp = rng.exponential(inv_probs)
+        order = np.argsort(t_exp, kind="mergesort")
+        p_ord = probs[order]
+        p_rem = np.clip(np.cumsum(p_ord[::-1])[::-1], 1e-12, 1.0)
+        inter = rng.geometric(p_rem)
+        draw_at_rank = np.cumsum(inter, dtype=np.int64)
+
+        arr_files = strand_to_file[order]
+        idx_by_file = np.argsort(arr_files, kind="stable")
+        target_ranks = idx_by_file[block_start + need - 1]
+        tau_data[:, t] = draw_at_rank[target_ranks]
+    return tau_data
 
 
 def _simulate_data_pool(
@@ -488,47 +546,79 @@ mathematical core mirrored in dna_storage/coupon_collector.py, Ch. 8 Sec. 8.4-8.
     sub_rate = _as_float(params, "sub_rate", 0.0)
     k_total = sum(file_sizes)
 
-    t_enc = time.perf_counter()
-    G_data, data_probs = _build_data_pool(
-        file_sizes=file_sizes,
-        lambdas=lambdas,
-        data_n=data_n,
-        hot_encoded=hot_encoded,
-        abundance_alpha=abundance_alpha,
-        seed=seed,
-    )
-    encode_time_ms = (time.perf_counter() - t_enc) * 1000.0
+    if f > 1000:
+        t_enc = time.perf_counter()
+        encode_time_ms = (time.perf_counter() - t_enc) * 1000.0
+        t_dec = time.perf_counter()
+        tau_reg = _simulate_prefix_sitemap(
+            n_chunks=n_chunks,
+            reg_extra=reg_extra,
+            chunk_of_file=chunk_of_file,
+            hot_encoded=hot_encoded,
+            lambdas=lambdas,
+            trials=trials,
+            seed=seed,
+        )
+        tau_data = _simulate_data_pool_large_f(
+            file_sizes=file_sizes,
+            lambdas=lambdas,
+            data_n=data_n,
+            hot_encoded=hot_encoded,
+            abundance_alpha=abundance_alpha,
+            trials=trials,
+            seed=seed,
+        )
+        decode_time_ms = (time.perf_counter() - t_dec) * 1000.0
+    else:
+        t_enc = time.perf_counter()
+        G_data, data_probs = _build_data_pool(
+            file_sizes=file_sizes,
+            lambdas=lambdas,
+            data_n=data_n,
+            hot_encoded=hot_encoded,
+            abundance_alpha=abundance_alpha,
+            seed=seed,
+        )
+        encode_time_ms = (time.perf_counter() - t_enc) * 1000.0
 
-    t_dec = time.perf_counter()
-    tau_reg = _simulate_prefix_sitemap(
-        n_chunks=n_chunks,
-        reg_extra=reg_extra,
-        chunk_of_file=chunk_of_file,
-        hot_encoded=hot_encoded,
-        lambdas=lambdas,
-        trials=trials,
-        seed=seed,
-    )
-    tau_data = _simulate_data_pool(G_data, file_sizes, data_probs, trials, seed)
-    decode_time_ms = (time.perf_counter() - t_dec) * 1000.0
+        t_dec = time.perf_counter()
+        tau_reg = _simulate_prefix_sitemap(
+            n_chunks=n_chunks,
+            reg_extra=reg_extra,
+            chunk_of_file=chunk_of_file,
+            hot_encoded=hot_encoded,
+            lambdas=lambdas,
+            trials=trials,
+            seed=seed,
+        )
+        tau_data = _simulate_data_pool(G_data, file_sizes, data_probs, trials, seed)
+        decode_time_ms = (time.perf_counter() - t_dec) * 1000.0
     det_rate, corr_rate, undet_rate, goodput = _eval_ids_error_metrics(
         data_n, k_total, ins_rate, del_rate, sub_rate, seed, 1.0
     )
     tau_total = tau_reg + tau_data
 
-    per_file_e_reg = [round(float(np.mean(tau_reg[i])), 9) for i in range(f)]
-    per_file_e_data = [round(float(np.mean(tau_data[i])), 9) for i in range(f)]
-    per_file_e_total = [round(float(np.mean(tau_total[i])), 9) for i in range(f)]
-    per_file_std_total = [round(float(np.std(tau_total[i])), 9) for i in range(f)]
+    means_reg = np.mean(tau_reg, axis=1)
+    means_data = np.mean(tau_data, axis=1)
+    means_total = np.mean(tau_total, axis=1)
+    stds_total = np.std(tau_total, axis=1)
+    p95s_total = np.percentile(tau_total, 95, axis=1)
+    lam_arr = np.array(lambdas, dtype=np.float64)
 
-    reg_weighted = sum(lambdas[i] * float(np.mean(tau_reg[i])) for i in range(f))
-    data_weighted = sum(lambdas[i] * float(np.mean(tau_data[i])) for i in range(f))
-    t_lambda = sum(lambdas[i] * float(np.mean(tau_total[i])) for i in range(f))
-    std_weighted = sum(lambdas[i] * float(np.std(tau_total[i])) for i in range(f))
-    p95_weighted = sum(lambdas[i] * float(np.percentile(tau_total[i], 95)) for i in range(f))
+    reg_weighted = float(np.sum(lam_arr * means_reg))
+    data_weighted = float(np.sum(lam_arr * means_data))
+    t_lambda = float(np.sum(lam_arr * means_total))
+    std_weighted = float(np.sum(lam_arr * stds_total))
+    p95_weighted = float(np.sum(lam_arr * p95s_total))
 
-    hot_idx = int(np.argmax(lambdas))
-    cold_idx = int(np.argmin(lambdas))
+    hot_idx = int(np.argmax(lam_arr))
+    cold_idx = int(np.argmin(lam_arr))
+
+    sample_idx = np.linspace(0, f - 1, 256, dtype=int) if f > 1000 else np.arange(f, dtype=int)
+    per_file_e_reg = [round(float(means_reg[i]), 9) for i in sample_idx]
+    per_file_e_data = [round(float(means_data[i]), 9) for i in sample_idx]
+    per_file_e_total = [round(float(means_total[i]), 9) for i in sample_idx]
+    per_file_std_total = [round(float(stds_total[i]), 9) for i in sample_idx]
 
     return {
         "f": int(f),
@@ -537,15 +627,15 @@ mathematical core mirrored in dna_storage/coupon_collector.py, Ch. 8 Sec. 8.4-8.
         "reg_weighted": round(reg_weighted, 9),
         "data_weighted": round(data_weighted, 9),
         "t_lambda": round(t_lambda, 9),
-        "e_hottest": per_file_e_total[hot_idx],
-        "e_coldest": per_file_e_total[cold_idx],
+        "e_hottest": round(float(means_total[hot_idx]), 9),
+        "e_coldest": round(float(means_total[cold_idx]), 9),
         "std_weighted": round(std_weighted, 9),
         "p95_weighted": round(p95_weighted, 9),
         "per_file_e_reg": per_file_e_reg,
         "per_file_e_data": per_file_e_data,
         "per_file_e_total": per_file_e_total,
         "per_file_std_total": per_file_std_total,
-        "sitemap_order": [int(i) for i in order],
+        "sitemap_order": [int(order[i]) for i in sample_idx],
         "trials": int(trials),
         "nominal_rate": round(k_total / max(1, data_n), 9),
         "encode_time_ms": round(encode_time_ms, 6),

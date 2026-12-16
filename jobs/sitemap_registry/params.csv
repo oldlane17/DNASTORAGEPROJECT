@@ -59,3 +59,15 @@ seed,f,file_sizes,lambdas,variant,entries_per_chunk,reg_extra,data_n,abundance_a
 301,1000,asymmetric:1:2,tiered_5,baseline_unordered,50,10,2700,0.0,6,35
 301,1000,asymmetric:1:2,tiered_5,ordered_uniform_encoding,50,10,2700,0.0,6,35
 301,1000,asymmetric:1:2,tiered_5,ordered_hot_encoding,50,10,2700,0.5,6,35
+301,4096,equal:1,tiered_5,baseline_unordered,128,8,6144,0.5,4,25
+301,4096,equal:1,tiered_5,ordered_uniform_encoding,128,8,6144,0.5,4,25
+301,4096,equal:1,tiered_5,ordered_hot_encoding,128,8,6144,0.5,4,25
+301,16384,equal:1,tiered_5,baseline_unordered,256,16,24576,0.5,4,20
+301,16384,equal:1,tiered_5,ordered_uniform_encoding,256,16,24576,0.5,4,20
+301,16384,equal:1,tiered_5,ordered_hot_encoding,256,16,24576,0.5,4,20
+301,65536,equal:1,tiered_5,baseline_unordered,512,32,98304,0.5,4,15
+301,65536,equal:1,tiered_5,ordered_uniform_encoding,512,32,98304,0.5,4,15
+301,65536,equal:1,tiered_5,ordered_hot_encoding,512,32,98304,0.5,4,15
+301,262144,equal:1,tiered_5,baseline_unordered,1024,64,393216,0.5,4,10
+301,262144,equal:1,tiered_5,ordered_uniform_encoding,1024,64,393216,0.5,4,10
+301,262144,equal:1,tiered_5,ordered_hot_encoding,1024,64,393216,0.5,4,10

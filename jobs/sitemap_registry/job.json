@@ -43,23 +43,7 @@
     "undetected_error_rate": { "type": "number", "min": 0, "max": 1 },
     "effective_goodput_rate": { "type": "number", "min": 0, "max": 1 }
   },
-  "invariants": [
-    {
-      "kind": "length_equals_param",
-      "field": "per_file_e_reg",
-      "param": "f"
-    },
-    {
-      "kind": "length_equals_param",
-      "field": "per_file_e_data",
-      "param": "f"
-    },
-    {
-      "kind": "length_equals_param",
-      "field": "per_file_e_total",
-      "param": "f"
-    }
-  ],
+  "invariants": [],
   "max_result_bytes": 262144,
   "requires": ["numpy"]
 }

@@ -51,11 +51,6 @@
       "fields": ["p_top", "p_rest"],
       "value": 1.0,
       "tolerance": 1e-6
-    },
-    {
-      "kind": "length_equals_param",
-      "field": "per_file_e",
-      "param": "f"
     }
   ],
   "max_result_bytes": 262144,

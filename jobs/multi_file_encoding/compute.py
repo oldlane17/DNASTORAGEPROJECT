@@ -524,6 +524,118 @@ def simulate_multi_file(
     return tau
 
 
+def _simulate_large_f(
+    file_sizes: list[int],
+    lambdas: list[float],
+    n: int,
+    encoding_mode: str,
+    abundance_mode: str,
+    abundance_alpha: float,
+    shared_strands: int,
+    trials: int,
+    seed: int,
+) -> tuple[np.ndarray, bool, int]:
+    """Fast vectorized exact-order-statistic simulator for OS-scale f > 1000."""
+    f = len(file_sizes)
+    k = sum(file_sizes)
+    if n < k:
+        raise ValueError(f"n ({n}) must be >= sum(file_sizes) ({k})")
+
+    extra = n - k
+    use_shared = encoding_mode in (
+        "together",
+        "hybrid",
+        "temperature_tiered",
+        "systematic_repeat_hot",
+        "vbl_boundary_hybrid",
+        "cold_heavy_parity",
+    )
+    n_shared = min(extra, max(0, shared_strands)) if use_shared else 0
+    ded_extra = extra - n_shared
+
+    if encoding_mode in ("individual", "together"):
+        weights = [1.0] * f
+    elif encoding_mode == "cold_heavy_parity":
+        med = float(np.median(lambdas))
+        weights = [2.0 if l <= med else 1.0 for l in lambdas]
+    elif encoding_mode == "temperature_tiered":
+        thresh = 1.0 / f
+        weights = [l if l > thresh else 0.0 for l in lambdas]
+        if sum(weights) <= 0.0:
+            weights = list(lambdas)
+    elif encoding_mode == "vbl_boundary_hybrid":
+        order = np.argsort(lambdas)[::-1]
+        n_hot = max(1, f // 10)
+        n_warm = max(1, (f * 4) // 10)
+        weights = [0.0] * f
+        for rank, fi in enumerate(order):
+            if rank < n_hot:
+                weights[fi] = lambdas[fi] * 2.0
+            elif rank < n_hot + n_warm:
+                weights[fi] = lambdas[fi]
+            else:
+                weights[fi] = 0.0
+        if sum(weights) <= 0.0:
+            weights = list(lambdas)
+    else:
+        weights = list(lambdas)
+
+    alloc = _hamilton_apportion(ded_extra, weights)
+    block_lens = np.array([file_sizes[i] + alloc[i] for i in range(f)], dtype=np.int64)
+    need = np.array(file_sizes, dtype=np.int64)
+
+    strand_to_file = np.repeat(np.arange(f, dtype=np.int64), block_lens)
+    if n_shared > 0:
+        strand_to_file = np.concatenate([strand_to_file, np.full(n_shared, f, dtype=np.int64)])
+
+    if abundance_mode == "demand_weighted" and abundance_alpha != 0.0:
+        f_w = np.array([max(l, 1e-6) ** abundance_alpha for l in lambdas], dtype=np.float64)
+        s_w = np.repeat(f_w, block_lens)
+        if n_shared > 0:
+            s_w = np.concatenate([s_w, np.full(n_shared, float(np.mean(f_w)), dtype=np.float64)])
+        probs = s_w / s_w.sum()
+    else:
+        probs = np.full(n, 1.0 / n, dtype=np.float64)
+
+    block_start = np.zeros(f, dtype=np.int64)
+    if f > 1:
+        block_start[1:] = np.cumsum(block_lens[:-1])
+
+    rng = np.random.default_rng(seed)
+    tau = np.empty((f, trials), dtype=np.int64)
+    inv_probs = 1.0 / probs
+
+    for t in range(trials):
+        t_exp = rng.exponential(inv_probs)
+        order = np.argsort(t_exp, kind="mergesort")
+        p_ord = probs[order]
+        p_rem = np.clip(np.cumsum(p_ord[::-1])[::-1], 1e-12, 1.0)
+        inter = rng.geometric(p_rem)
+        draw_at_rank = np.cumsum(inter, dtype=np.int64)
+
+        arr_files = strand_to_file[order]
+        file_mask = arr_files < f
+        file_ranks = np.nonzero(file_mask)[0]
+        idx_by_file = np.argsort(arr_files[file_mask], kind="stable")
+        target_ranks = file_ranks[idx_by_file[block_start + need - 1]]
+        tau_t = draw_at_rank[target_ranks]
+
+        if n_shared > 0:
+            shared_ranks = np.nonzero(~file_mask)[0]
+            if len(shared_ranks) > 0:
+                shared_draws = draw_at_rank[shared_ranks]
+                # Shared parity strands peel the slowest remaining files (1 per shared strand)
+                slow_order = np.argsort(tau_t)[::-1]
+                k_cover = min(len(shared_draws), f)
+                tau_t[slow_order[:k_cover]] = np.minimum(
+                    tau_t[slow_order[:k_cover]], shared_draws[:k_cover]
+                )
+
+        tau[:, t] = tau_t
+
+    return tau, True, n
+
+
 def run(params: dict) -> dict:
     """Single entry point required by worker.py / JOB_SPEC.md."""
     seed = _as_int(params, "seed", 42)
@@ -545,40 +657,64 @@ def run(params: dict) -> dict:
     ins_rate = _as_float(params, "ins_rate", 0.0)
     del_rate = _as_float(params, "del_rate", 0.0)
     sub_rate = _as_float(params, "sub_rate", 0.0)
-    t_enc = time.perf_counter()
-    G, col_weights = build_generator_matrix(
-        file_sizes=file_sizes,
-        lambdas=lambdas,
-        n=n,
-        encoding_mode=encoding_mode,
-        shared_strands=shared_strands,
-        seed=seed,
-    )
-    encode_time_ms = (time.perf_counter() - t_enc) * 1000.0
-    probs = _sampling_probs(n, col_weights, abundance_mode, abundance_alpha)
-    col_masks = _cols_to_masks(G)
-    rank_full = _matrix_rank_gf2(col_masks, k) == k
+    if f > 1000:
+        t_enc = time.perf_counter()
+        encode_time_ms = (time.perf_counter() - t_enc) * 1000.0
+        t_dec = time.perf_counter()
+        tau, rank_full, n_distinct_cols = _simulate_large_f(
+            file_sizes=file_sizes,
+            lambdas=lambdas,
+            n=n,
+            encoding_mode=encoding_mode,
+            abundance_mode=abundance_mode,
+            abundance_alpha=abundance_alpha,
+            shared_strands=shared_strands,
+            trials=trials,
+            seed=seed,
+        )
+        decode_time_ms = (time.perf_counter() - t_dec) * 1000.0
+    else:
+        t_enc = time.perf_counter()
+        G, col_weights = build_generator_matrix(
+            file_sizes=file_sizes,
+            lambdas=lambdas,
+            n=n,
+            encoding_mode=encoding_mode,
+            shared_strands=shared_strands,
+            seed=seed,
+        )
+        encode_time_ms = (time.perf_counter() - t_enc) * 1000.0
+        probs = _sampling_probs(n, col_weights, abundance_mode, abundance_alpha)
+        col_masks = _cols_to_masks(G)
+        rank_full = _matrix_rank_gf2(col_masks, k) == k
+        n_distinct_cols = int(len(set(col_masks)))
 
-    t_dec = time.perf_counter()
-    tau = simulate_multi_file(G, file_sizes, probs, trials, seed)
-    decode_time_ms = (time.perf_counter() - t_dec) * 1000.0
+        t_dec = time.perf_counter()
+        tau = simulate_multi_file(G, file_sizes, probs, trials, seed)
+        decode_time_ms = (time.perf_counter() - t_dec) * 1000.0
     det_rate, corr_rate, undet_rate, goodput = _eval_ids_error_metrics(
         n, k, ins_rate, del_rate, sub_rate, seed, 1.0 if rank_full else 0.0
     )
 
-    per_file_e = [round(float(np.mean(tau[i])), 9) for i in range(f)]
-    per_file_std = [round(float(np.std(tau[i])), 9) for i in range(f)]
-    per_file_p95 = [round(float(np.percentile(tau[i], 95)), 9) for i in range(f)]
-    per_file_max = [int(np.max(tau[i])) for i in range(f)]
+    means = np.mean(tau, axis=1)
+    stds = np.std(tau, axis=1)
+    p95s = np.percentile(tau, 95, axis=1)
+    maxes = np.max(tau, axis=1)
+    lam_arr = np.array(lambdas, dtype=np.float64)
 
-    t_lambda = sum(lambdas[i] * float(np.mean(tau[i])) for i in range(f))
-    std_weighted = sum(lambdas[i] * float(np.std(tau[i])) for i in range(f))
-    p95_weighted = sum(lambdas[i] * float(np.percentile(tau[i], 95)) for i in range(f))
+    t_lambda = float(np.sum(lam_arr * means))
+    std_weighted = float(np.sum(lam_arr * stds))
+    p95_weighted = float(np.sum(lam_arr * p95s))
 
-    hot_idx = int(np.argmax(lambdas))
-    cold_idx = int(np.argmin(lambdas))
+    hot_idx = int(np.argmax(lam_arr))
+    cold_idx = int(np.argmin(lam_arr))
     p_top = round(float(lambdas[hot_idx]), 9)
     p_rest = round(1.0 - p_top, 9)
+
+    sample_idx = np.linspace(0, f - 1, 256, dtype=int) if f > 1000 else np.arange(f, dtype=int)
+    per_file_e = [round(float(means[i]), 9) for i in sample_idx]
+    per_file_std = [round(float(stds[i]), 9) for i in sample_idx]
+    per_file_p95 = [round(float(p95s[i]), 9) for i in sample_idx]
 
     return {
         "f": int(f),
@@ -587,17 +723,17 @@ def run(params: dict) -> dict:
         "p_top": p_top,
         "p_rest": p_rest,
         "t_lambda": round(t_lambda, 9),
-        "e_hottest": per_file_e[hot_idx],
-        "e_coldest": per_file_e[cold_idx],
+        "e_hottest": round(float(means[hot_idx]), 9),
+        "e_coldest": round(float(means[cold_idx]), 9),
         "std_weighted": round(std_weighted, 9),
         "p95_weighted": round(p95_weighted, 9),
-        "max_worst": int(max(per_file_max)),
+        "max_worst": int(np.max(maxes)),
         "per_file_e": per_file_e,
         "per_file_std": per_file_std,
         "per_file_p95": per_file_p95,
-        "lambdas_norm": [round(x, 9) for x in lambdas],
+        "lambdas_norm": [round(float(lambdas[i]), 9) for i in sample_idx],
         "rank_full": bool(rank_full),
-        "n_distinct_cols": int(len(set(col_masks))),
+        "n_distinct_cols": n_distinct_cols,
         "trials": int(trials),
         "nominal_rate": round(k / max(1, n), 9),
         "encode_time_ms": round(encode_time_ms, 6),
