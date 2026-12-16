@@ -5,7 +5,7 @@
   "claim_ttl_seconds": 300,
   "min_seconds": 0,
   "expected_seconds": 3,
-  "priority": 0,
+  "priority": 50,
   "deterministic": true,
   "compare_fields": [
     "t_lambda_cond",
