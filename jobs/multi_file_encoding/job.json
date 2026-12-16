@@ -27,10 +27,10 @@
     "std_weighted": { "type": "number", "min": 0 },
     "p95_weighted": { "type": "number", "min": 1 },
     "max_worst": { "type": "integer", "min": 1 },
-    "per_file_e": { "type": "array", "items": "number", "max_length": 512 },
-    "per_file_std": { "type": "array", "items": "number", "max_length": 512 },
-    "per_file_p95": { "type": "array", "items": "number", "max_length": 512 },
-    "lambdas_norm": { "type": "array", "items": "number", "max_length": 512 },
+    "per_file_e": { "type": "array", "items": "number", "max_length": 2048 },
+    "per_file_std": { "type": "array", "items": "number", "max_length": 2048 },
+    "per_file_p95": { "type": "array", "items": "number", "max_length": 2048 },
+    "lambdas_norm": { "type": "array", "items": "number", "max_length": 2048 },
     "rank_full": { "type": "boolean" },
     "n_distinct_cols": { "type": "integer", "min": 1 },
     "trials": { "type": "integer", "min": 1 },
@@ -58,6 +58,6 @@
       "param": "f"
     }
   ],
-  "max_result_bytes": 65536,
+  "max_result_bytes": 262144,
   "requires": ["numpy"]
 }

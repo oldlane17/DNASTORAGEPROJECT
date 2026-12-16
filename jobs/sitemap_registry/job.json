@@ -26,11 +26,11 @@
     "e_coldest": { "type": "number", "min": 2 },
     "std_weighted": { "type": "number", "min": 0 },
     "p95_weighted": { "type": "number", "min": 2 },
-    "per_file_e_reg": { "type": "array", "items": "number", "max_length": 512 },
-    "per_file_e_data": { "type": "array", "items": "number", "max_length": 512 },
-    "per_file_e_total": { "type": "array", "items": "number", "max_length": 512 },
-    "per_file_std_total": { "type": "array", "items": "number", "max_length": 512 },
-    "sitemap_order": { "type": "array", "items": "integer", "max_length": 512 },
+    "per_file_e_reg": { "type": "array", "items": "number", "max_length": 2048 },
+    "per_file_e_data": { "type": "array", "items": "number", "max_length": 2048 },
+    "per_file_e_total": { "type": "array", "items": "number", "max_length": 2048 },
+    "per_file_std_total": { "type": "array", "items": "number", "max_length": 2048 },
+    "sitemap_order": { "type": "array", "items": "integer", "max_length": 2048 },
     "trials": { "type": "integer", "min": 1 },
     "nominal_rate": { "type": "number", "min": 0, "max": 1 },
     "encode_time_ms": { "type": "number", "min": 0 },
@@ -60,6 +60,6 @@
       "param": "f"
     }
   ],
-  "max_result_bytes": 65536,
+  "max_result_bytes": 262144,
   "requires": ["numpy"]
 }

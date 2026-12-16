@@ -314,6 +314,35 @@ def _build_G(
         for fi, (s, e) in enumerate(ranges):
             cols.extend(_block_parity_cols(k, s, e - s, alloc[fi], rng))
         cols.extend(_mixed_parity_cols(k, ranges, n_mixed, rng))
+    elif encoding_mode == "systematic_repeat_hot":
+        alloc = _hamilton_apportion(extra, lambdas)
+        for fi, (s, e) in enumerate(ranges):
+            sz = e - s
+            for p_idx in range(alloc[fi]):
+                v = np.zeros(k, dtype=np.int8)
+                v[s + (p_idx % sz)] = 1
+                cols.append(v)
+    elif encoding_mode == "pairwise_hot_cold":
+        vbl_cap = max(0, (k - 2) // 2)
+        n_mixed = min(extra, vbl_cap, max(1, extra // 2))
+        rem = extra - n_mixed
+        alloc = _hamilton_apportion(rem, lambdas)
+        for fi, (s, e) in enumerate(ranges):
+            cols.extend(_block_parity_cols(k, s, e - s, alloc[fi], rng))
+        hot_files = [i for i, lam in enumerate(lambdas) if lam > 1.0 / f] or [0]
+        cold_files = [i for i in range(f) if i not in hot_files] or [f - 1]
+        for p_idx in range(n_mixed):
+            hs, he = ranges[hot_files[p_idx % len(hot_files)]]
+            cs, ce = ranges[cold_files[p_idx % len(cold_files)]]
+            v = np.zeros(k, dtype=np.int8)
+            v[hs + (p_idx % (he - hs))] = 1
+            v[cs + (p_idx % (ce - cs))] = 1
+            cols.append(v)
+    elif encoding_mode == "cold_heavy_parity":
+        inv_w = [1.0 / max(lam, 1e-6) for lam in lambdas]
+        alloc = _hamilton_apportion(extra, inv_w)
+        for fi, (s, e) in enumerate(ranges):
+            cols.extend(_block_parity_cols(k, s, e - s, alloc[fi], rng))
     else:
         raise ValueError(f"Unsupported encoding_mode: {encoding_mode!r}")
 

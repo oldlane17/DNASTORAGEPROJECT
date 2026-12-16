@@ -27,9 +27,9 @@
     "e_coldest": { "type": "number", "min": 1 },
     "std_weighted": { "type": "number", "min": 0 },
     "p95_weighted": { "type": "number", "min": 1 },
-    "per_file_e": { "type": "array", "items": "number", "max_length": 512 },
-    "per_file_std": { "type": "array", "items": "number", "max_length": 512 },
-    "per_file_sizes": { "type": "array", "items": "integer", "max_length": 512 },
+    "per_file_e": { "type": "array", "items": "number", "max_length": 2048 },
+    "per_file_std": { "type": "array", "items": "number", "max_length": 2048 },
+    "per_file_sizes": { "type": "array", "items": "integer", "max_length": 2048 },
     "rank_full": { "type": "boolean" },
     "trials": { "type": "integer", "min": 1 },
     "nominal_rate": { "type": "number", "min": 0, "max": 1 },
@@ -61,6 +61,6 @@
       "param": "f"
     }
   ],
-  "max_result_bytes": 65536,
+  "max_result_bytes": 262144,
   "requires": ["numpy"]
 }

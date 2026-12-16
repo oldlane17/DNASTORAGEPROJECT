@@ -384,6 +384,63 @@ def build_generator_matrix(
         cols.extend(mcols)
         col_weights.extend([avg_w] * len(mcols))
 
+    elif encoding_mode == "systematic_repeat_hot":
+        # Repeat systematic coordinates of hottest files (Example 8.13)
+        alloc = _hamilton_apportion(extra, lambdas)
+        for fi, (s, e) in enumerate(ranges):
+            sz = e - s
+            for p_idx in range(alloc[fi]):
+                v = np.zeros(k, dtype=np.int8)
+                v[s + (p_idx % sz)] = 1
+                cols.append(v)
+                col_weights.append(lambdas[fi])
+
+    elif encoding_mode == "pairwise_hot_cold":
+        # Pair hot and cold files in sparse 2-file XORs within VBL mixed bound (<= (k-2)/2)
+        vbl_cap = max(0, (k - 2) // 2)
+        n_mixed = min(extra, vbl_cap, max(1, extra // 2))
+        rem = extra - n_mixed
+        alloc = _hamilton_apportion(rem, lambdas)
+        for fi, (s, e) in enumerate(ranges):
+            pcols = _block_parity_cols(k, s, e - s, alloc[fi], rng)
+            cols.extend(pcols)
+            col_weights.extend([lambdas[fi]] * len(pcols))
+        cold_files = [i for i in range(f) if i not in hot_files] or [f - 1]
+        avg_w = float(np.mean(lambdas))
+        for p_idx in range(n_mixed):
+            hf = hot_files[p_idx % len(hot_files)]
+            cf = cold_files[p_idx % len(cold_files)]
+            v = np.zeros(k, dtype=np.int8)
+            hs, he = ranges[hf]
+            cs, ce = ranges[cf]
+            v[hs + (p_idx % (he - hs))] = 1
+            v[cs + (p_idx % (ce - cs))] = 1
+            cols.append(v)
+            col_weights.append(avg_w)
+
+    elif encoding_mode == "vbl_boundary_hybrid":
+        # Exact Vlachos-Bar-Lev boundary: (k-2)//2 mixed columns + demand-weighted dedicated
+        n_mixed = max(0, min(extra, (k - 2) // 2))
+        rem = extra - n_mixed
+        alloc = _hamilton_apportion(rem, lambdas)
+        for fi, (s, e) in enumerate(ranges):
+            pcols = _block_parity_cols(k, s, e - s, alloc[fi], rng)
+            cols.extend(pcols)
+            col_weights.extend([lambdas[fi]] * len(pcols))
+        mcols = _mixed_parity_cols(k, ranges, all_files, n_mixed, rng)
+        avg_w = float(np.mean(lambdas))
+        cols.extend(mcols)
+        col_weights.extend([avg_w] * len(mcols))
+
+    elif encoding_mode == "cold_heavy_parity":
+        # Inverse-demand parity allocation to minimize worst-case cold-file tail
+        inv_w = [1.0 / max(lam, 1e-6) for lam in lambdas]
+        alloc = _hamilton_apportion(extra, inv_w)
+        for fi, (s, e) in enumerate(ranges):
+            pcols = _block_parity_cols(k, s, e - s, alloc[fi], rng)
+            cols.extend(pcols)
+            col_weights.extend([lambdas[fi]] * len(pcols))
+
     else:
         raise ValueError(f"Unsupported encoding_mode: {encoding_mode!r}")
 
