@@ -412,20 +412,30 @@ async function retryUncommittedJobs(env: Env): Promise<void> {
 }
 
 async function readStats(env: Env) {
-  const [totalRow, doneRow, openRow, computeRow] = await Promise.all([
+  const now = nowSeconds();
+  const [totalRow, doneRow, openRow, computeRow, activeComputeRow] = await Promise.all([
     env.DB.prepare("SELECT COUNT(*) AS cnt FROM jobs").first<{ cnt: number }>(),
     env.DB.prepare("SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'done'").first<{ cnt: number }>(),
     env.DB.prepare("SELECT COUNT(*) AS cnt FROM jobs WHERE status IN ('open', 'accepted_uncommitted')").first<{
       cnt: number;
     }>(),
     env.DB.prepare("SELECT value FROM meta WHERE key = 'total_compute_seconds'").first<{ value: string }>(),
+    env.DB.prepare(
+      "SELECT COALESCE(SUM(MAX(0, ? - claimed_at)), 0) AS active_sec FROM claims WHERE submitted = 0 AND expires_at > ?",
+    )
+      .bind(now, now)
+      .first<{ active_sec: number }>(),
   ]);
 
-  const totalComputeSeconds = Math.max(0, Number.parseInt(computeRow?.value ?? "0", 10) || 0);
+  const submittedComputeSeconds = Math.max(0, Number.parseInt(computeRow?.value ?? "0", 10) || 0);
+  const activeComputeSeconds = Math.max(0, Number(activeComputeRow?.active_sec ?? 0) || 0);
+  const totalComputeSeconds = submittedComputeSeconds + activeComputeSeconds;
   return {
     jobs_total: totalRow?.cnt ?? 0,
     jobs_done: doneRow?.cnt ?? 0,
     jobs_open: openRow?.cnt ?? 0,
+    submitted_compute_seconds: submittedComputeSeconds,
+    active_compute_seconds: activeComputeSeconds,
     total_compute_seconds: totalComputeSeconds,
     total_compute_hours: Math.round((totalComputeSeconds / 3600) * 100) / 100,
   };
