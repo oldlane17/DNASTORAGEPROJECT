@@ -14,9 +14,21 @@ export interface Env {
 
 // Rate limits (D1-based)
 const MAX_CLAIMS_PER_IP_PER_HOUR = 90;
+const MAX_CLAIMS_PER_IP_PER_HOUR_TRUSTED_LOW = 360;   // >= 1 quorum-validated job, 0 rejections
+const MAX_CLAIMS_PER_IP_PER_HOUR_TRUSTED_MID = 900;   // >= 10 quorum-validated jobs, 0 rejections
+const MAX_CLAIMS_PER_IP_PER_HOUR_TRUSTED_HIGH = 1800; // >= 50 quorum-validated jobs, 0 rejections
 const MAX_ACTIVE_CLAIMS_PER_VOLUNTEER = 3;
 const MAX_DISTINCT_VOLUNTEERS_PER_IP_PER_DAY = 10;
 const RATE_LIMIT_RETRY_AFTER_SECONDS = 300;
+
+function effectiveMaxClaimsPerIpPerHour(validatedCnt: number, rejectedCnt: number): number {
+  if (rejectedCnt > 0 || validatedCnt <= 0) {
+    return MAX_CLAIMS_PER_IP_PER_HOUR;
+  }
+  if (validatedCnt >= 50) return MAX_CLAIMS_PER_IP_PER_HOUR_TRUSTED_HIGH;
+  if (validatedCnt >= 10) return MAX_CLAIMS_PER_IP_PER_HOUR_TRUSTED_MID;
+  return MAX_CLAIMS_PER_IP_PER_HOUR_TRUSTED_LOW;
+}
 
 // Validation & payload limits
 const SCRIPT_HASH_TTL_SECONDS = 600; // 10 minutes
@@ -1190,8 +1202,8 @@ async function handleClaimJob(request: Request, env: Env): Promise<Response> {
   const now = nowSeconds();
   const ipHash = await getIpHash(request, env);
 
-  // 2. Rate limit
-  const [ipClaimsRow, activeVolClaimsRow, distinctVolRow] = await Promise.all([
+  // 2. Rate limit (with trust-based IP quota scaling for volunteers with quorum-validated work)
+  const [ipClaimsRow, activeVolClaimsRow, distinctVolRow, trustRow] = await Promise.all([
     env.DB.prepare("SELECT COUNT(*) AS cnt FROM claims WHERE ip_hash = ? AND claimed_at > ?")
       .bind(ipHash, now - 3600)
       .first<{ cnt: number }>(),
@@ -1205,10 +1217,25 @@ async function handleClaimJob(request: Request, env: Env): Promise<Response> {
     )
       .bind(ipHash, now - 86400, volunteerId)
       .first<{ cnt: number }>(),
+    env.DB.prepare(
+      `SELECT
+         SUM(CASE WHEN s.valid = 1 AND j.status = 'done' THEN 1 ELSE 0 END) AS validated_cnt,
+         SUM(CASE WHEN s.valid = 0 THEN 1 ELSE 0 END) AS rejected_cnt
+       FROM submissions s
+       JOIN jobs j ON j.job_id = s.job_id
+       WHERE s.volunteer_id = ?`,
+    )
+      .bind(volunteerId)
+      .first<{ validated_cnt: number | null; rejected_cnt: number | null }>(),
   ]);
 
+  const maxClaimsPerIp = effectiveMaxClaimsPerIpPerHour(
+    trustRow?.validated_cnt ?? 0,
+    trustRow?.rejected_cnt ?? 0,
+  );
+
   if (
-    (ipClaimsRow?.cnt ?? 0) >= MAX_CLAIMS_PER_IP_PER_HOUR ||
+    (ipClaimsRow?.cnt ?? 0) >= maxClaimsPerIp ||
     (activeVolClaimsRow?.cnt ?? 0) >= MAX_ACTIVE_CLAIMS_PER_VOLUNTEER ||
     (distinctVolRow?.cnt ?? 0) >= MAX_DISTINCT_VOLUNTEERS_PER_IP_PER_DAY
   ) {

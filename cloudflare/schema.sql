@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS submissions (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sub_job ON submissions(job_id);
+CREATE INDEX IF NOT EXISTS idx_sub_vol ON submissions(volunteer_id);
 
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
