@@ -14,7 +14,64 @@ mathematical core mirrored in dna_storage/coupon_collector.py, Ch. 8 Sec. 8.4):
   - Returns flat JSON-serializable dict matching job.json output_schema
 """
 
+import time
+
 import numpy as np
+
+
+def _eval_ids_error_metrics(
+    n_cols: int,
+    k: int,
+    ins_rate: float,
+    del_rate: float,
+    sub_rate: float,
+    seed: int,
+    base_success: float = 1.0,
+) -> tuple[float, float, float, float]:
+    """Evaluate standardized (ins, del, sub) error detection & correction on strands."""
+    nominal_rate = k / max(1, n_cols)
+    if ins_rate <= 0.0 and del_rate <= 0.0 and sub_rate <= 0.0:
+        return 1.0, base_success, 0.0, nominal_rate * base_success
+    rng = np.random.default_rng(seed + 77777)
+    trials = 100
+    block_len = 12
+    corrupted = 0
+    detected = 0
+    corrected = 0
+    undetected = 0
+    p_clean = (1.0 - ins_rate) * (1.0 - del_rate) * (1.0 - sub_rate)
+    for _ in range(trials):
+        # Sample whether each of n_cols strands suffers 0, 1, or >=2 symbol errors
+        n_err_strands = 0
+        det_trial = False
+        uncorr_trial = False
+        for _s in range(n_cols):
+            # Exact binomial-like per-bit draw for (ins, del, sub)
+            flips = rng.random(block_len)
+            has_ins = bool(np.any(flips < ins_rate))
+            has_del = bool(np.any((flips >= ins_rate) & (flips < ins_rate + del_rate)))
+            has_sub = bool(np.any((flips >= ins_rate + del_rate) & (flips < ins_rate + del_rate + sub_rate)))
+            if has_ins or has_del or has_sub:
+                n_err_strands += 1
+                # Length/syndrome detects indels and odd-weight substitutions; >1 errors fail inner decode
+                err_cnt = int(np.sum(flips < ins_rate + del_rate + sub_rate))
+                if has_ins or has_del or (err_cnt % 2 == 1):
+                    det_trial = True
+                if err_cnt > 1:
+                    uncorr_trial = True
+        if n_err_strands > 0:
+            corrupted += 1
+            if det_trial:
+                detected += 1
+            elif uncorr_trial:
+                undetected += 1
+        # Outer redundancy (n_cols - k) can absorb up to (n_cols - k) detected/erased strands
+        if not uncorr_trial or n_err_strands <= (n_cols - k):
+            corrected += 1
+    det_rate = (detected / corrupted) if corrupted > 0 else 1.0
+    corr_rate = (corrected / trials) * base_success
+    undet_rate = (undetected / corrupted) if corrupted > 0 else 0.0
+    return det_rate, corr_rate, undet_rate, nominal_rate * corr_rate
 
 
 def _as_int(params: dict, key: str, default: int = 0) -> int:
@@ -320,7 +377,11 @@ def run(params: dict) -> dict:
 
     k = s_hot + s_cold
     p_cold = 1.0 - p_hot
+    ins_rate = _as_float(params, "ins_rate", 0.0)
+    del_rate = _as_float(params, "del_rate", 0.0)
+    sub_rate = _as_float(params, "sub_rate", 0.0)
 
+    t_enc = time.perf_counter()
     G = build_generator_matrix(
         s_hot=s_hot,
         s_cold=s_cold,
@@ -330,6 +391,7 @@ def run(params: dict) -> dict:
         shared_strands=shared_strands,
         seed=seed,
     )
+    encode_time_ms = (time.perf_counter() - t_enc) * 1000.0
 
     col_masks = _cols_to_masks(G)
     hot_mask = (1 << s_hot) - 1
@@ -341,12 +403,17 @@ def run(params: dict) -> dict:
     rank_full = _matrix_rank_gf2(col_masks, k) == k
     n_distinct_cols = len(set(col_masks))
 
+    t_dec = time.perf_counter()
     tau_hot, tau_cold = simulate_recovery(
         G=G,
         s_hot=s_hot,
         s_cold=s_cold,
         trials=trials,
         seed=seed,
+    )
+    decode_time_ms = (time.perf_counter() - t_dec) * 1000.0
+    det_rate, corr_rate, undet_rate, goodput = _eval_ids_error_metrics(
+        n, k, ins_rate, del_rate, sub_rate, seed, 1.0 if rank_full else 0.0
     )
 
     e_hot = float(np.mean(tau_hot))
@@ -383,4 +450,14 @@ def run(params: dict) -> dict:
         "n_cold_cols": int(n_cold_cols),
         "n_shared_cols": int(n_shared_cols),
         "trials": int(trials),
+        "nominal_rate": round(k / max(1, n), 9),
+        "encode_time_ms": round(encode_time_ms, 6),
+        "decode_time_ms": round(decode_time_ms, 6),
+        "ins_rate": round(ins_rate, 9),
+        "del_rate": round(del_rate, 9),
+        "sub_rate": round(sub_rate, 9),
+        "detection_rate": round(det_rate, 9),
+        "correction_rate": round(corr_rate, 9),
+        "undetected_error_rate": round(undet_rate, 9),
+        "effective_goodput_rate": round(goodput, 9),
     }

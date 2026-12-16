@@ -84,11 +84,12 @@ def main() -> int:
 
     for idx, row in enumerate(rows, start=1):
         job_id = f"{job_type}-{idx:06d}"
+        row_priority = int(row["priority"]) if row.get("priority", "").strip() != "" else priority
         params_json = json.dumps(row, separators=(",", ":"))
         lines.append(
             "INSERT OR IGNORE INTO jobs (job_id, job_type, params_json, code_ref, priority, status, created_at) "
             f"VALUES ({sql_str(job_id)}, {sql_str(job_type)}, {sql_str(params_json)}, "
-            f"{sql_str(code_ref)}, {priority}, 'open', {now});"
+            f"{sql_str(code_ref)}, {row_priority}, 'open', {now});"
         )
 
     out_path = Path(args.out) if args.out else Path(f"seed_{job_type}.sql")

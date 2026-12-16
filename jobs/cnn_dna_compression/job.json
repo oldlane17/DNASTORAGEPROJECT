@@ -29,7 +29,16 @@
     "psnr_drop_db": { "type": "number", "min": -100, "max": 100 },
     "mean_gc_content": { "type": "number", "min": 0, "max": 1 },
     "max_homopolymer_worst": { "type": "integer", "min": 1 },
-    "n_images": { "type": "integer", "min": 1 }
+    "n_images": { "type": "integer", "min": 1 },
+    "nominal_rate": { "type": "number", "min": 0, "max": 1 },
+    "encode_time_ms": { "type": "number", "min": 0 },
+    "decode_time_ms": { "type": "number", "min": 0 },
+    "ins_rate": { "type": "number", "min": 0, "max": 1 },
+    "del_rate": { "type": "number", "min": 0, "max": 1 },
+    "detection_rate": { "type": "number", "min": 0, "max": 1 },
+    "correction_rate": { "type": "number", "min": 0, "max": 1 },
+    "undetected_error_rate": { "type": "number", "min": 0, "max": 1 },
+    "effective_goodput_rate": { "type": "number", "min": 0, "max": 1 }
   },
   "invariants": [],
   "max_result_bytes": 65536,

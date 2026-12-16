@@ -102,6 +102,61 @@ def summarize_multi_file(records: list[dict], title: str) -> None:
         )
 
 
+def summarize_error_rate_optimization(records: list[dict]) -> None:
+    if not records:
+        return
+    print("\n=== error_rate_optimization (Detection, Correction & Idealized Rate = info_bits / sent_bits) ===")
+    grouped: dict[tuple, list[dict]] = defaultdict(list)
+    for rec in records:
+        r = rec["result"]
+        key = (r["ins_rate"], r["del_rate"], r["sub_rate"])
+        grouped[key].append(rec)
+
+    for (ins_r, del_r, sub_r), items in sorted(grouped.items()):
+        print(f"\nChannel (ins={ins_r:.3f}, del={del_r:.3f}, sub={sub_r:.3f}):")
+        print(
+            f"  {'mode':<16} {'info/sent':>10} {'rate':>7} {'detect':>8} {'correct':>8} "
+            f"{'undetect':>9} {'goodput':>8}"
+        )
+        best = max(items, key=lambda it: it["result"]["effective_goodput_rate"])
+        for rec in sorted(items, key=lambda it: (it["result"]["experiment_mode"], -it["result"]["nominal_rate"])):
+            r = rec["result"]
+            mark = " *" if rec is best else ""
+            print(
+                f"  {r['experiment_mode']:<16} {r['info_bits']:>4}/{r['sent_bits']:<5} "
+                f"{r['nominal_rate']:>7.3f} {r['detection_rate']:>8.3f} {r['correction_rate']:>8.3f} "
+                f"{r['undetected_error_rate']:>9.4f} {r['effective_goodput_rate']:>8.4f}{mark}"
+            )
+        br = best["result"]
+        print(
+            f"  -> Idealized rate for this channel: {br['experiment_mode']} at "
+            f"R={br['nominal_rate']:.4f} ({br['info_bits']}/{br['sent_bits']} bits), "
+            f"goodput={br['effective_goodput_rate']:.4f}, correction={br['correction_rate']:.3f}"
+        )
+
+
+def summarize_standardized_comparison(by_type: dict[str, list[dict]]) -> None:
+    print("\n=== Standardized Cross-Job Comparison (Rate, Timing, Error Detection & Correction) ===")
+    print(
+        f"  {'job_type':<25} {'runs':>4} {'rate':>7} {'enc_ms':>8} {'dec_ms':>8} "
+        f"{'detect':>7} {'correct':>8} {'goodput':>8}"
+    )
+    for jt, items in sorted(by_type.items()):
+        valid = [it["result"] for it in items if "nominal_rate" in it.get("result", {})]
+        if not valid:
+            continue
+        n = len(valid)
+        print(
+            f"  {jt:<25} {n:>4} "
+            f"{sum(r['nominal_rate'] for r in valid)/n:>7.3f} "
+            f"{sum(r['encode_time_ms'] for r in valid)/n:>8.2f} "
+            f"{sum(r['decode_time_ms'] for r in valid)/n:>8.2f} "
+            f"{sum(r['detection_rate'] for r in valid)/n:>7.3f} "
+            f"{sum(r['correction_rate'] for r in valid)/n:>8.3f} "
+            f"{sum(r['effective_goodput_rate'] for r in valid)/n:>8.4f}"
+        )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Analyze accepted DNA storage compute results.")
     parser.add_argument("--results-dir", default="results", help="Path to results/<job_type>/<job_id>.json")
@@ -124,9 +179,11 @@ def main() -> int:
         return 0
 
     print("Loaded accepted results:", {k: len(v) for k, v in sorted(by_type.items())})
+    summarize_standardized_comparison(by_type)
     summarize_two_file(by_type.get("two_file_encoding", []))
     summarize_multi_file(by_type.get("multi_file_encoding", []), "multi_file_encoding")
     summarize_multi_file(by_type.get("size_asymmetry_sweep", []), "size_asymmetry_sweep")
+    summarize_error_rate_optimization(by_type.get("error_rate_optimization", []))
     return 0
 
 

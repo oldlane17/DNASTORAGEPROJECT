@@ -23,6 +23,7 @@ evaluates 2-bit/nt DNA mapping with GC & homopolymer constraints from Ch. 1):
 import math
 import subprocess
 import sys
+import time
 
 import numpy as np
 
@@ -232,13 +233,17 @@ def run(params: dict) -> dict:
     model.eval()
     clean_mses, noisy_mses = [], []
     clean_psnrs, noisy_psnrs, gc_vals, max_runs = [], [], [], []
+    enc_ms_total = 0.0
+    dec_ms_total = 0.0
 
     with torch.no_grad():
         for i in range(n_images):
             x_i = test_x[i : i + 1]
+            t_e = time.perf_counter()
             z_i = model.encode(x_i).cpu().numpy()[0]
 
             dna_clean = _quantize_to_dna(z_i, q_bits)
+            enc_ms_total += (time.perf_counter() - t_e) * 1000.0
             gc_vals.append(float(np.mean((dna_clean == 1) | (dna_clean == 2))))
             max_runs.append(_max_homopolymer(dna_clean))
 
@@ -250,11 +255,13 @@ def run(params: dict) -> dict:
                     shifts = rng.integers(1, 4, size=n_flips, dtype=np.int8)
                     dna_noisy[flip_mask] = (dna_noisy[flip_mask] + shifts) & 3
 
+            t_d = time.perf_counter()
             z_clean = torch.from_numpy(_dna_to_latent(dna_clean, latent_dim, q_bits)).unsqueeze(0)
             z_noisy = torch.from_numpy(_dna_to_latent(dna_noisy, latent_dim, q_bits)).unsqueeze(0)
 
             r_clean = model.decode(z_clean).cpu().numpy()[0, 0]
             r_noisy = model.decode(z_noisy).cpu().numpy()[0, 0]
+            dec_ms_total += (time.perf_counter() - t_d) * 1000.0
             orig = x_i.cpu().numpy()[0, 0]
 
             mc, pc = _mse_and_psnr(orig, r_clean)
@@ -267,6 +274,11 @@ def run(params: dict) -> dict:
     raw_nt = (28 * 28 * 8) // 2
     comp_nt = (latent_dim * q_bits) // 2
     compression_ratio = raw_nt / comp_nt
+    nom_rate = comp_nt / raw_nt
+    mean_psnr_c = float(np.mean(clean_psnrs))
+    mean_psnr_n = float(np.mean(noisy_psnrs))
+    corr_rate = max(0.0, min(1.0, mean_psnr_n / max(mean_psnr_c, 1e-6)))
+    undet_rate = 1.0 - corr_rate
 
     return {
         "latent_dim": int(latent_dim),
@@ -277,10 +289,19 @@ def run(params: dict) -> dict:
         "compression_ratio": round(compression_ratio, 9),
         "mean_mse_clean": round(float(np.mean(clean_mses)), 9),
         "mean_mse_noisy": round(float(np.mean(noisy_mses)), 9),
-        "mean_psnr_clean_db": round(float(np.mean(clean_psnrs)), 9),
-        "mean_psnr_noisy_db": round(float(np.mean(noisy_psnrs)), 9),
-        "psnr_drop_db": round(float(np.mean(clean_psnrs) - np.mean(noisy_psnrs)), 9),
+        "mean_psnr_clean_db": round(mean_psnr_c, 9),
+        "mean_psnr_noisy_db": round(mean_psnr_n, 9),
+        "psnr_drop_db": round(mean_psnr_c - mean_psnr_n, 9),
         "mean_gc_content": round(float(np.mean(gc_vals)), 9),
         "max_homopolymer_worst": int(max(max_runs)),
         "n_images": int(n_images),
+        "nominal_rate": round(nom_rate, 9),
+        "encode_time_ms": round(enc_ms_total, 6),
+        "decode_time_ms": round(dec_ms_total, 6),
+        "ins_rate": 0.0,
+        "del_rate": 0.0,
+        "detection_rate": 0.0,
+        "correction_rate": round(corr_rate, 9),
+        "undetected_error_rate": round(undet_rate, 9),
+        "effective_goodput_rate": round(nom_rate * corr_rate, 9),
     }

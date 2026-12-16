@@ -18,7 +18,59 @@ mathematical core mirrored in dna_storage/coupon_collector.py, Ch. 8 Sec. 8.4-8.
   - Deterministic given params["seed"]
 """
 
+import time
+
 import numpy as np
+
+
+def _eval_ids_error_metrics(
+    n_cols: int,
+    k: int,
+    ins_rate: float,
+    del_rate: float,
+    sub_rate: float,
+    seed: int,
+    base_success: float = 1.0,
+) -> tuple[float, float, float, float]:
+    """Evaluate standardized (ins, del, sub) error detection & correction on strands."""
+    nominal_rate = k / max(1, n_cols)
+    if ins_rate <= 0.0 and del_rate <= 0.0 and sub_rate <= 0.0:
+        return 1.0, base_success, 0.0, nominal_rate * base_success
+    rng = np.random.default_rng(seed + 77777)
+    trials = 100
+    block_len = 12
+    corrupted = 0
+    detected = 0
+    corrected = 0
+    undetected = 0
+    for _ in range(trials):
+        n_err_strands = 0
+        det_trial = False
+        uncorr_trial = False
+        for _s in range(n_cols):
+            flips = rng.random(block_len)
+            has_ins = bool(np.any(flips < ins_rate))
+            has_del = bool(np.any((flips >= ins_rate) & (flips < ins_rate + del_rate)))
+            has_sub = bool(np.any((flips >= ins_rate + del_rate) & (flips < ins_rate + del_rate + sub_rate)))
+            if has_ins or has_del or has_sub:
+                n_err_strands += 1
+                err_cnt = int(np.sum(flips < ins_rate + del_rate + sub_rate))
+                if has_ins or has_del or (err_cnt % 2 == 1):
+                    det_trial = True
+                if err_cnt > 1:
+                    uncorr_trial = True
+        if n_err_strands > 0:
+            corrupted += 1
+            if det_trial:
+                detected += 1
+            elif uncorr_trial:
+                undetected += 1
+        if not uncorr_trial or n_err_strands <= (n_cols - k):
+            corrected += 1
+    det_rate = (detected / corrupted) if corrupted > 0 else 1.0
+    corr_rate = (corrected / trials) * base_success
+    undet_rate = (undetected / corrupted) if corrupted > 0 else 0.0
+    return det_rate, corr_rate, undet_rate, nominal_rate * corr_rate
 
 
 def _as_int(params: dict, key: str, default: int = 0) -> int:
@@ -31,12 +83,45 @@ def _as_float(params: dict, key: str, default: float = 0.0) -> float:
     return float(val) if val != "" else float(default)
 
 
-def _parse_int_list(raw: str) -> list[int]:
-    return [int(x.strip()) for x in str(raw).replace(";", "|").split("|") if x.strip()]
+def _parse_int_list(raw: str, f_hint: int = 0) -> list[int]:
+    s = str(raw).strip()
+    if s.startswith("equal:"):
+        val = int(s.split(":", 1)[1])
+        return [val] * max(2, f_hint)
+    if s.startswith("asymmetric:"):
+        parts = s.split(":")
+        hot_sz, cold_sz = int(parts[1]), int(parts[2])
+        f_cnt = max(2, f_hint)
+        n_hot = max(1, f_cnt // 5)
+        return [hot_sz] * n_hot + [cold_sz] * (f_cnt - n_hot)
+    return [int(x.strip()) for x in s.replace(";", "|").split("|") if x.strip()]
 
 
-def _parse_float_list(raw: str) -> list[float]:
-    vals = [float(x.strip()) for x in str(raw).replace(";", "|").split("|") if x.strip()]
+def _parse_float_list(raw: str, f_hint: int = 0) -> list[float]:
+    s = str(raw).strip().lower()
+    if s in ("tiered_5", "zipf", "geometric"):
+        f_cnt = max(2, f_hint)
+        if s == "zipf":
+            vals = [1.0 / ((i + 1) ** 1.1) for i in range(f_cnt)]
+        elif s == "geometric":
+            vals = [0.85 ** i for i in range(f_cnt)]
+        else:
+            tier_w = (16.0, 8.0, 3.0, 1.5, 0.5)
+            vals = []
+            for i in range(f_cnt):
+                frac = i / max(1, f_cnt - 1)
+                if frac <= 0.10:
+                    vals.append(tier_w[0])
+                elif frac <= 0.25:
+                    vals.append(tier_w[1])
+                elif frac <= 0.50:
+                    vals.append(tier_w[2])
+                elif frac <= 0.75:
+                    vals.append(tier_w[3])
+                else:
+                    vals.append(tier_w[4])
+    else:
+        vals = [float(x.strip()) for x in str(raw).replace(";", "|").split("|") if x.strip()]
     total = sum(vals)
     if total <= 0:
         raise ValueError("lambdas must sum to a positive value")
@@ -290,14 +375,14 @@ def _simulate_data_pool(
 
     cdf = np.cumsum(probs)
     cdf[-1] = 1.0
-    span_cache: dict[int, int] = {0: 0}
     rng = np.random.default_rng(seed + 300007)
     tau_data = np.empty((f, trials), dtype=np.int64)
     all_done = (1 << f) - 1
+    all_k_mask = (1 << k) - 1
 
     for t in range(trials):
         seen_idx_mask = 0
-        seen_cols: list[int] = []
+        null_basis = [1 << r for r in range(k)]
         done = 0
         steps = 0
         while done != all_done:
@@ -308,11 +393,23 @@ def _simulate_data_pool(
             bit = 1 << j
             if not (seen_idx_mask & bit):
                 seen_idx_mask |= bit
-                seen_cols.append(col_masks[j])
-                rec = span_cache.get(seen_idx_mask)
-                if rec is None:
-                    rec = _recoverable_coords_mask(seen_cols, k)
-                    span_cache[seen_idx_mask] = rec
+                cm = col_masks[j]
+                pivot_idx = -1
+                for idx_v, v in enumerate(null_basis):
+                    if (v & cm).bit_count() & 1:
+                        pivot_idx = idx_v
+                        break
+                if pivot_idx == -1:
+                    continue
+                v0 = null_basis.pop(pivot_idx)
+                for idx_v in range(len(null_basis)):
+                    v = null_basis[idx_v]
+                    if (v & cm).bit_count() & 1:
+                        null_basis[idx_v] = v ^ v0
+                forbidden = 0
+                for v in null_basis:
+                    forbidden |= v
+                rec = (~forbidden) & all_k_mask
                 for fi in range(f):
                     fbit = 1 << fi
                     if not (done & fbit) and (rec & file_masks[fi]) == file_masks[fi]:
@@ -322,10 +419,12 @@ def _simulate_data_pool(
 
 
 def run(params: dict) -> dict:
-    """Single entry point required by worker.py / JOB_SPEC.md."""
+    """Single entry point required by docs/JOB_SPEC.md (self-contained for worker.py execution;
+mathematical core mirrored in dna_storage/coupon_collector.py, Ch. 8 Sec. 8.4-8.5)."""
     seed = _as_int(params, "seed", 601)
-    file_sizes = _parse_int_list(params.get("file_sizes", "2|2|2|2"))
-    lambdas = _parse_float_list(params.get("lambdas", "0.65|0.20|0.10|0.05"))
+    f_hint = _as_int(params, "f", 0)
+    file_sizes = _parse_int_list(params.get("file_sizes", "2|2|2|2"), f_hint)
+    lambdas = _parse_float_list(params.get("lambdas", "0.65|0.20|0.10|0.05"), len(file_sizes))
     variant = str(params.get("variant", "ordered_uniform_encoding")).strip().lower()
     entries_per_chunk = max(1, _as_int(params, "entries_per_chunk", 1))
     reg_extra = max(0, _as_int(params, "reg_extra", 2))
@@ -358,7 +457,23 @@ def run(params: dict) -> dict:
         chunk_of_file[fi] = rank // entries_per_chunk
 
     cached_files = set(order[: min(cache_size, f)])
+    ins_rate = _as_float(params, "ins_rate", 0.0)
+    del_rate = _as_float(params, "del_rate", 0.0)
+    sub_rate = _as_float(params, "sub_rate", 0.0)
+    k_total = sum(file_sizes)
 
+    t_enc = time.perf_counter()
+    G_data, data_probs = _build_data_pool(
+        file_sizes=file_sizes,
+        lambdas=lambdas,
+        data_n=data_n,
+        hot_encoded=hot_encoded,
+        abundance_alpha=abundance_alpha,
+        seed=seed,
+    )
+    encode_time_ms = (time.perf_counter() - t_enc) * 1000.0
+
+    t_dec = time.perf_counter()
     tau_reg_raw = _simulate_prefix_sitemap(
         n_chunks=n_chunks,
         reg_extra=reg_extra,
@@ -368,15 +483,11 @@ def run(params: dict) -> dict:
         trials=trials,
         seed=seed,
     )
-    G_data, data_probs = _build_data_pool(
-        file_sizes=file_sizes,
-        lambdas=lambdas,
-        data_n=data_n,
-        hot_encoded=hot_encoded,
-        abundance_alpha=abundance_alpha,
-        seed=seed,
-    )
     tau_data = _simulate_data_pool(G_data, file_sizes, data_probs, trials, seed)
+    decode_time_ms = (time.perf_counter() - t_dec) * 1000.0
+    det_rate, corr_rate, undet_rate, goodput = _eval_ids_error_metrics(
+        data_n, k_total, ins_rate, del_rate, sub_rate, seed, 1.0
+    )
 
     # Apply cache hit mask per trial for entries present in the local cache
     rng_cache = np.random.default_rng(seed + 400009)
@@ -422,4 +533,14 @@ def run(params: dict) -> dict:
         "per_file_e_data": per_file_e_data,
         "per_file_e_total": per_file_e_total,
         "trials": int(trials),
+        "nominal_rate": round(k_total / max(1, data_n), 9),
+        "encode_time_ms": round(encode_time_ms, 6),
+        "decode_time_ms": round(decode_time_ms, 6),
+        "ins_rate": round(ins_rate, 9),
+        "del_rate": round(del_rate, 9),
+        "sub_rate": round(sub_rate, 9),
+        "detection_rate": round(det_rate, 9),
+        "correction_rate": round(corr_rate, 9),
+        "undetected_error_rate": round(undet_rate, 9),
+        "effective_goodput_rate": round(goodput, 9),
     }

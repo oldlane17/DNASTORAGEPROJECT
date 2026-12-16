@@ -21,6 +21,7 @@ models composite DNA letters from Ch. 1 Sec. 1.1.2 / Anavy et al. [AVA+19]):
 """
 
 import math
+import time
 import numpy as np
 
 # Standard IUPAC composite alphabet mapped to (A, C, G, T) composition tuples
@@ -100,6 +101,7 @@ def run(params: dict) -> dict:
     m = len(symbols)
     comp_counts = np.array([_component_count(s) for s in symbols], dtype=np.int64)
 
+    t_enc = time.perf_counter()
     P_clean = np.array([IUPAC_COMPOSITION[s] for s in symbols], dtype=np.float64)  # (M, 4)
     P_obs = _noisy_probs(P_clean, sub_rate)
     # Smooth slightly for safe log-likelihood scoring when sub_rate == 0
@@ -108,8 +110,10 @@ def run(params: dict) -> dict:
 
     rng = np.random.default_rng(seed)
     true_idx = rng.integers(0, m, size=n_symbols)
+    encode_time_ms = (time.perf_counter() - t_enc) * 1000.0
 
     # Vectorized multinomial sequencing simulation grouped by true symbol index
+    t_dec = time.perf_counter()
     pred_idx = np.empty(n_symbols, dtype=np.int64)
     for s_idx in range(m):
         mask = true_idx == s_idx
@@ -120,6 +124,7 @@ def run(params: dict) -> dict:
         # Maximum-likelihood decoding: argmax_j sum_b reads[b] * log P_obs[j, b]
         ll = reads @ log_P.T  # (cnt, M)
         pred_idx[mask] = np.argmax(ll, axis=1)
+    decode_time_ms = (time.perf_counter() - t_dec) * 1000.0
 
     correct = pred_idx == true_idx
     accuracy = float(np.mean(correct))
@@ -160,4 +165,13 @@ def run(params: dict) -> dict:
         "acc_3comp": comp_acc[3],
         "acc_4comp": comp_acc[4],
         "n_symbols": int(n_symbols),
+        "nominal_rate": 1.0,
+        "encode_time_ms": round(encode_time_ms, 6),
+        "decode_time_ms": round(decode_time_ms, 6),
+        "ins_rate": 0.0,
+        "del_rate": 0.0,
+        "detection_rate": 0.0,
+        "correction_rate": accuracy_r,
+        "undetected_error_rate": ser_r,
+        "effective_goodput_rate": accuracy_r,
     }

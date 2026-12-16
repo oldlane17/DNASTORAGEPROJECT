@@ -30,7 +30,16 @@
     "acc_2comp": { "type": "number", "min": -1, "max": 1 },
     "acc_3comp": { "type": "number", "min": -1, "max": 1 },
     "acc_4comp": { "type": "number", "min": -1, "max": 1 },
-    "n_symbols": { "type": "integer", "min": 1 }
+    "n_symbols": { "type": "integer", "min": 1 },
+    "nominal_rate": { "type": "number", "min": 0, "max": 1 },
+    "encode_time_ms": { "type": "number", "min": 0 },
+    "decode_time_ms": { "type": "number", "min": 0 },
+    "ins_rate": { "type": "number", "min": 0, "max": 1 },
+    "del_rate": { "type": "number", "min": 0, "max": 1 },
+    "detection_rate": { "type": "number", "min": 0, "max": 1 },
+    "correction_rate": { "type": "number", "min": 0, "max": 1 },
+    "undetected_error_rate": { "type": "number", "min": 0, "max": 1 },
+    "effective_goodput_rate": { "type": "number", "min": 0, "max": 1 }
   },
   "invariants": [
     {
