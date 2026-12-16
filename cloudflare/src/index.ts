@@ -354,69 +354,107 @@ async function commitResultToGitHub(
   jobType: string,
   jobId: string,
   finalJson: string,
-): Promise<boolean> {
+): Promise<{ ok: boolean; status: number }> {
   const apiBase = (env.GITHUB_API_BASE || "https://api.github.com").replace(/\/+$/, "");
   const url = `${apiBase}/repos/${env.GITHUB_OWNER}/${env.RESULTS_REPO}/contents/results/${jobType}/${jobId}.json`;
-  const payload = JSON.stringify({
-    message: `Accept result for ${jobId}`,
-    content: utf8ToBase64(finalJson),
-  });
+  const headers = {
+    Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+    Accept: "application/vnd.github+json",
+    "Content-Type": "application/json",
+    "User-Agent": "volunteer-compute-worker",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+  let existingSha: string | undefined;
+  let lastStatus = 0;
 
   for (let attempt = 0; attempt <= GITHUB_RETRY_DELAYS_MS.length; attempt++) {
     try {
+      const bodyObj: Record<string, string> = {
+        message: `Accept result for ${jobId}`,
+        content: utf8ToBase64(finalJson),
+      };
+      if (existingSha) {
+        bodyObj.sha = existingSha;
+      }
       const resp = await fetch(url, {
         method: "PUT",
-        headers: {
-          Authorization: `Bearer ${env.GITHUB_TOKEN}`,
-          Accept: "application/vnd.github+json",
-          "Content-Type": "application/json",
-          "User-Agent": "volunteer-compute-worker",
-          "X-GitHub-Api-Version": "2022-11-28",
-        },
-        body: payload,
+        headers,
+        body: JSON.stringify(bodyObj),
       });
+      lastStatus = resp.status;
 
       if (resp.ok) {
-        return true;
+        return { ok: true, status: resp.status };
+      }
+
+      // If the file already exists on GitHub (e.g. after a D1 re-seed), fetch its SHA and retry
+      if (resp.status === 422 && !existingSha) {
+        const getResp = await fetch(url, { method: "GET", headers });
+        if (getResp.ok) {
+          const meta = (await getResp.json()) as { sha?: string };
+          if (typeof meta.sha === "string" && meta.sha) {
+            existingSha = meta.sha;
+            continue;
+          }
+        }
       }
 
       const retryable = resp.status === 409 || resp.status >= 500;
       if (!retryable || attempt === GITHUB_RETRY_DELAYS_MS.length) {
-        return false;
+        return { ok: false, status: resp.status };
       }
     } catch {
       if (attempt === GITHUB_RETRY_DELAYS_MS.length) {
-        return false;
+        return { ok: false, status: lastStatus };
       }
     }
     await sleep(GITHUB_RETRY_DELAYS_MS[attempt]);
   }
-  return false;
+  return { ok: false, status: lastStatus };
 }
 
-async function retryUncommittedJobs(env: Env): Promise<void> {
+async function flushUncommittedJobs(
+  env: Env,
+  limit = 15,
+): Promise<{ committed: number; remaining: number; last_error_status?: number }> {
   const rows = await env.DB.prepare(
     "SELECT job_id, job_type, final_json FROM jobs WHERE status = 'accepted_uncommitted' AND final_json IS NOT NULL LIMIT ?",
   )
-    .bind(MAX_UNCOMMITTED_RETRIES_PER_SUBMIT)
+    .bind(limit)
     .all<{ job_id: string; job_type: string; final_json: string }>();
 
+  let committed = 0;
+  let lastErr: number | undefined;
   for (const row of rows.results ?? []) {
-    const ok = await commitResultToGitHub(env, row.job_type, row.job_id, row.final_json);
-    if (ok) {
+    const res = await commitResultToGitHub(env, row.job_type, row.job_id, row.final_json);
+    if (res.ok) {
       await env.DB.prepare("UPDATE jobs SET status = 'done', final_json = NULL WHERE job_id = ?")
         .bind(row.job_id)
         .run();
+      committed += 1;
+    } else {
+      lastErr = res.status;
     }
   }
+  const remRow = await env.DB.prepare(
+    "SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'accepted_uncommitted'",
+  ).first<{ cnt: number }>();
+  return lastErr !== undefined
+    ? { committed, remaining: remRow?.cnt ?? 0, last_error_status: lastErr }
+    : { committed, remaining: remRow?.cnt ?? 0 };
+}
+
+async function retryUncommittedJobs(env: Env): Promise<void> {
+  await flushUncommittedJobs(env, MAX_UNCOMMITTED_RETRIES_PER_SUBMIT);
 }
 
 async function readStats(env: Env) {
   const now = nowSeconds();
-  const [totalRow, doneRow, openRow, computeRow, activeComputeRow] = await Promise.all([
+  const [totalRow, doneRow, openRow, uncommittedRow, computeRow, activeComputeRow] = await Promise.all([
     env.DB.prepare("SELECT COUNT(*) AS cnt FROM jobs").first<{ cnt: number }>(),
     env.DB.prepare("SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'done'").first<{ cnt: number }>(),
-    env.DB.prepare("SELECT COUNT(*) AS cnt FROM jobs WHERE status IN ('open', 'accepted_uncommitted')").first<{
+    env.DB.prepare("SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'open'").first<{ cnt: number }>(),
+    env.DB.prepare("SELECT COUNT(*) AS cnt FROM jobs WHERE status = 'accepted_uncommitted'").first<{
       cnt: number;
     }>(),
     env.DB.prepare("SELECT value FROM meta WHERE key = 'total_compute_seconds'").first<{ value: string }>(),
@@ -434,6 +472,7 @@ async function readStats(env: Env) {
     jobs_total: totalRow?.cnt ?? 0,
     jobs_done: doneRow?.cnt ?? 0,
     jobs_open: openRow?.cnt ?? 0,
+    jobs_uncommitted: uncommittedRow?.cnt ?? 0,
     submitted_compute_seconds: submittedComputeSeconds,
     active_compute_seconds: activeComputeSeconds,
     total_compute_seconds: totalComputeSeconds,
@@ -1505,7 +1544,7 @@ async function handleSubmitResult(request: Request, env: Env): Promise<Response>
   const finalJson = JSON.stringify(finalPayload, null, 2) + "\n";
 
   const committed = await commitResultToGitHub(env, claim.job_type, jobId, finalJson);
-  if (committed) {
+  if (committed.ok) {
     await env.DB.prepare("UPDATE jobs SET status = 'done', final_json = NULL WHERE job_id = ?")
       .bind(jobId)
       .run();
@@ -1554,6 +1593,11 @@ export default {
 
     if (request.method === "POST" && url.pathname === "/submit-result") {
       return handleSubmitResult(request, env);
+    }
+
+    if (request.method === "POST" && url.pathname === "/flush-uncommitted") {
+      const res = await flushUncommittedJobs(env, 15);
+      return jsonResponse(res, 200);
     }
 
     return jsonResponse({ error: "not_found" }, 404);
