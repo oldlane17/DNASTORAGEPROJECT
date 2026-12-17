@@ -1,0 +1,478 @@
+#!/usr/bin/env python3
+"""
+Plot volunteer-compute results across all DNA storage experiments.
+
+Loads completed result JSONs either from a local results directory
+(e.g. ../resultsDNASTORAGE/results) or directly from GitHub
+(oldlane17/resultsDNASTORAGE) and generates publication-ready PNG plots in `plots/`.
+
+Usage:
+  py tools/plot_results.py
+  py tools/plot_results.py --results-dir ../resultsDNASTORAGE/results --out-dir plots
+  py tools/plot_results.py --fetch-github --repo oldlane17/resultsDNASTORAGE
+"""
+
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+import urllib.request
+from collections import defaultdict
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+
+
+def _load_local_results(results_dir: Path) -> dict[str, list[dict]]:
+    by_type: dict[str, list[dict]] = defaultdict(list)
+    for path in sorted(results_dir.rglob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(data, dict) and "job_type" in data and "result" in data:
+            by_type[data["job_type"]].append(data)
+    return by_type
+
+
+def _fetch_github_results(repo: str, branch: str = "main", cache_dir: Path | None = None) -> dict[str, list[dict]]:
+    tree_url = f"https://api.github.com/repos/{repo}/git/trees/{branch}?recursive=1"
+    req = urllib.request.Request(tree_url, headers={"User-Agent": "dnastorage-plotter"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        tree = json.loads(resp.read().decode("utf-8"))
+
+    json_paths = [
+        item["path"]
+        for item in tree.get("tree", [])
+        if item.get("type") == "blob" and item.get("path", "").startswith("results/") and item["path"].endswith(".json")
+    ]
+    print(f"Found {len(json_paths)} result JSONs in {repo}@{branch}")
+
+    def _fetch_one(rel_path: str) -> dict | None:
+        local_cache = (cache_dir / rel_path) if cache_dir else None
+        if local_cache and local_cache.exists():
+            data = json.loads(local_cache.read_text(encoding="utf-8"))
+        else:
+            raw_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{rel_path}"
+            r = urllib.request.Request(raw_url, headers={"User-Agent": "dnastorage-plotter"})
+            with urllib.request.urlopen(r, timeout=30) as resp:
+                raw_text = resp.read().decode("utf-8")
+            if local_cache:
+                local_cache.parent.mkdir(parents=True, exist_ok=True)
+                local_cache.write_text(raw_text, encoding="utf-8")
+            data = json.loads(raw_text)
+        if isinstance(data, dict) and "job_type" in data and "result" in data:
+            return data
+        return None
+
+    by_type: dict[str, list[dict]] = defaultdict(list)
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        for data in pool.map(_fetch_one, json_paths):
+            if data is not None:
+                by_type[data["job_type"]].append(data)
+    return by_type
+
+
+def _save_fig(fig: plt.Figure, out_dir: Path, name: str) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / name
+    fig.tight_layout()
+    fig.savefig(path, dpi=160)
+    plt.close(fig)
+    print(f"Saved {path}")
+
+
+def plot_two_file(records: list[dict], out_dir: Path) -> None:
+    if not records:
+        return
+    by_mode: dict[str, list[dict]] = defaultdict(list)
+    for rec in records:
+        by_mode[rec["result"].get("encoding_mode", "unknown")].append(rec)
+
+    modes = sorted(by_mode.keys())
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.5))
+
+    # 1. T_lambda, E_hot, E_cold by mode
+    x = np.arange(len(modes))
+    w = 0.25
+    t_means = [np.mean([r["result"]["t_lambda"] for r in by_mode[m]]) for m in modes]
+    h_means = [np.mean([r["result"]["e_hot"] for r in by_mode[m]]) for m in modes]
+    c_means = [np.mean([r["result"]["e_cold"] for r in by_mode[m]]) for m in modes]
+    axes[0].bar(x - w, t_means, w, label="T_lambda")
+    axes[0].bar(x, h_means, w, label="E_hot")
+    axes[0].bar(x + w, c_means, w, label="E_cold")
+    axes[0].set_xticks(x)
+    axes[0].set_xticklabels(modes, rotation=20, ha="right")
+    axes[0].set_ylabel("Expected draws")
+    axes[0].set_title("Two-File: Recovery Draws by Mode")
+    axes[0].legend()
+    axes[0].grid(axis="y", alpha=0.3)
+
+    # 2. T_lambda vs p_hot
+    for m in modes:
+        pts = sorted((float(r["params"].get("p_hot", 0)), r["result"]["t_lambda"]) for r in by_mode[m])
+        by_p: dict[float, list[float]] = defaultdict(list)
+        for p, v in pts:
+            by_p[p].append(v)
+        xs = sorted(by_p.keys())
+        ys = [np.mean(by_p[p]) for p in xs]
+        axes[1].plot(xs, ys, marker="o", label=m)
+    axes[1].set_xlabel("p_hot (hot file demand)")
+    axes[1].set_ylabel("Mean T_lambda")
+    axes[1].set_title("Two-File: T_lambda vs Hot Demand")
+    axes[1].legend()
+    axes[1].grid(alpha=0.3)
+
+    # 3. Encode + Decode time by mode
+    enc_ms = [np.mean([r["result"].get("encode_time_ms", 0.0) for r in by_mode[m]]) for m in modes]
+    dec_ms = [np.mean([r["result"].get("decode_time_ms", 0.0) for r in by_mode[m]]) for m in modes]
+    axes[2].bar(x, enc_ms, label="encode_time_ms")
+    axes[2].bar(x, dec_ms, bottom=enc_ms, label="decode_time_ms")
+    axes[2].set_xticks(x)
+    axes[2].set_xticklabels(modes, rotation=20, ha="right")
+    axes[2].set_ylabel("Time (ms)")
+    axes[2].set_title("Two-File: Encode & Decode Speed")
+    axes[2].legend()
+    axes[2].grid(axis="y", alpha=0.3)
+
+    _save_fig(fig, out_dir, "01_two_file_encoding.png")
+
+
+def plot_multi_file(records: list[dict], out_dir: Path) -> None:
+    if not records:
+        return
+    by_mode: dict[str, list[dict]] = defaultdict(list)
+    for rec in records:
+        by_mode[rec["result"].get("encoding_mode", "unknown")].append(rec)
+
+    modes = sorted(by_mode.keys())
+    fig, axes = plt.subplots(1, 3, figsize=(17, 5))
+
+    # 1. Normalized T_lambda / f vs f (log x)
+    for m in modes:
+        by_f: dict[int, list[float]] = defaultdict(list)
+        for rec in by_mode[m]:
+            f_val = int(rec["result"]["f"])
+            by_f[f_val].append(rec["result"]["t_lambda"] / max(1, f_val))
+        xs = sorted(by_f.keys())
+        ys = [np.mean(by_f[fv]) for fv in xs]
+        axes[0].plot(xs, ys, marker="o", label=m)
+    axes[0].set_xscale("log")
+    axes[0].set_xlabel("Number of files f (log scale)")
+    axes[0].set_ylabel("T_lambda / f (draws per file)")
+    axes[0].set_title("Multi-File: Normalized Recovery vs File Count")
+    axes[0].legend(fontsize=7)
+    axes[0].grid(alpha=0.3)
+
+    # 2. Mean T_lambda, E_hottest, E_coldest by mode
+    x = np.arange(len(modes))
+    t_vals = [np.mean([r["result"]["t_lambda"] for r in by_mode[m]]) for m in modes]
+    h_vals = [np.mean([r["result"]["e_hottest"] for r in by_mode[m]]) for m in modes]
+    axes[1].bar(x - 0.18, t_vals, 0.36, label="Mean T_lambda")
+    axes[1].bar(x + 0.18, h_vals, 0.36, label="Mean E_hottest")
+    axes[1].set_xticks(x)
+    axes[1].set_xticklabels(modes, rotation=30, ha="right", fontsize=8)
+    axes[1].set_ylabel("Expected draws")
+    axes[1].set_title("Multi-File: Strategy Comparison")
+    axes[1].legend()
+    axes[1].grid(axis="y", alpha=0.3)
+
+    # 3. Runtime (encode + decode) vs f
+    by_f_time: dict[int, tuple[list[float], list[float]]] = defaultdict(lambda: ([], []))
+    for rec in records:
+        f_val = int(rec["result"]["f"])
+        by_f_time[f_val][0].append(rec["result"].get("encode_time_ms", 0.0))
+        by_f_time[f_val][1].append(rec["result"].get("decode_time_ms", 0.0))
+    fs = sorted(by_f_time.keys())
+    axes[2].plot(fs, [np.mean(by_f_time[fv][0]) for fv in fs], marker="s", label="encode_time_ms")
+    axes[2].plot(fs, [np.mean(by_f_time[fv][1]) for fv in fs], marker="o", label="decode_time_ms")
+    axes[2].set_xscale("log")
+    axes[2].set_yscale("log")
+    axes[2].set_xlabel("Number of files f (log scale)")
+    axes[2].set_ylabel("Time (ms, log scale)")
+    axes[2].set_title("Multi-File: Encode / Decode Scaling")
+    axes[2].legend()
+    axes[2].grid(alpha=0.3)
+
+    _save_fig(fig, out_dir, "02_multi_file_scaling.png")
+
+
+def plot_size_asymmetry(records: list[dict], out_dir: Path) -> None:
+    if not records:
+        return
+    by_mode: dict[str, list[dict]] = defaultdict(list)
+    for rec in records:
+        by_mode[rec["result"].get("encoding_mode", "unknown")].append(rec)
+
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4.8))
+    for m in sorted(by_mode.keys()):
+        by_r: dict[float, list[float]] = defaultdict(list)
+        by_f: dict[int, list[float]] = defaultdict(list)
+        for rec in by_mode[m]:
+            r = rec["result"]
+            by_r[round(float(r.get("size_ratio", 1.0)), 2)].append(r["t_lambda"])
+            by_f[int(r["f"])].append(r["t_lambda"] / max(1, int(r["f"])))
+        rs = sorted(by_r.keys())
+        axes[0].plot(rs, [np.mean(by_r[rv]) for rv in rs], marker="o", label=m)
+        fs = sorted(by_f.keys())
+        axes[1].plot(fs, [np.mean(by_f[fv]) for fv in fs], marker="o", label=m)
+
+    axes[0].set_xlabel("File size ratio (max / min)")
+    axes[0].set_ylabel("Mean T_lambda")
+    axes[0].set_title("Size Asymmetry: T_lambda vs Size Ratio")
+    axes[0].legend(fontsize=7)
+    axes[0].grid(alpha=0.3)
+
+    axes[1].set_xscale("log")
+    axes[1].set_xlabel("Number of files f (log scale)")
+    axes[1].set_ylabel("T_lambda / f")
+    axes[1].set_title("Size Asymmetry: Scaling Across File Counts")
+    axes[1].legend(fontsize=7)
+    axes[1].grid(alpha=0.3)
+
+    _save_fig(fig, out_dir, "03_size_asymmetry_sweep.png")
+
+
+def plot_indel_stability(records: list[dict], out_dir: Path) -> None:
+    if not records:
+        return
+    by_mode: dict[str, list[dict]] = defaultdict(list)
+    for rec in records:
+        by_mode[rec["result"].get("encoding_mode", "unknown")].append(rec)
+
+    modes = sorted(by_mode.keys())
+    fig, axes = plt.subplots(1, 3, figsize=(16, 4.5))
+
+    x = np.arange(len(modes))
+    hot_s = [np.mean([r["result"]["hot_success_rate"] for r in by_mode[m]]) for m in modes]
+    cold_s = [np.mean([r["result"]["cold_success_rate"] for r in by_mode[m]]) for m in modes]
+    both_s = [np.mean([r["result"]["both_success_rate"] for r in by_mode[m]]) for m in modes]
+    axes[0].bar(x - 0.25, hot_s, 0.25, label="hot_success")
+    axes[0].bar(x, cold_s, 0.25, label="cold_success")
+    axes[0].bar(x + 0.25, both_s, 0.25, label="both_success")
+    axes[0].set_xticks(x)
+    axes[0].set_xticklabels(modes, rotation=25, ha="right", fontsize=8)
+    axes[0].set_ylim(0, 1.05)
+    axes[0].set_ylabel("Success rate")
+    axes[0].set_title("Indel Stability: Recovery Rates by Mode")
+    axes[0].legend()
+    axes[0].grid(axis="y", alpha=0.3)
+
+    for m in modes:
+        by_drop: dict[float, list[float]] = defaultdict(list)
+        by_loss: dict[int, list[float]] = defaultdict(list)
+        for rec in by_mode[m]:
+            r = rec["result"]
+            by_drop[round(float(r["dropout_rate"]), 3)].append(r["t_lambda_cond"])
+            by_loss[int(r["permanent_loss"])].append(r["both_success_rate"])
+        ds = sorted(by_drop.keys())
+        axes[1].plot(ds, [np.mean(by_drop[d]) for d in ds], marker="o", label=m)
+        ls = sorted(by_loss.keys())
+        axes[2].plot(ls, [np.mean(by_loss[l]) for l in ls], marker="s", label=m)
+
+    axes[1].set_xlabel("Read dropout rate")
+    axes[1].set_ylabel("Mean T_lambda_cond")
+    axes[1].set_title("Indel Stability: Conditional Draws vs Dropout")
+    axes[1].legend(fontsize=7)
+    axes[1].grid(alpha=0.3)
+
+    axes[2].set_xlabel("Permanent strand loss count")
+    axes[2].set_ylabel("Both-file success rate")
+    axes[2].set_title("Indel Stability: Survival vs Permanent Loss")
+    axes[2].legend(fontsize=7)
+    axes[2].grid(alpha=0.3)
+
+    _save_fig(fig, out_dir, "04_indel_channel_stability.png")
+
+
+def plot_sitemap(reg_records: list[dict], cache_records: list[dict], out_dir: Path) -> None:
+    if not reg_records and not cache_records:
+        return
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4.8))
+
+    if reg_records:
+        by_var: dict[str, list[dict]] = defaultdict(list)
+        for rec in reg_records:
+            by_var[rec["result"].get("variant", "unknown")].append(rec)
+        vars_ = sorted(by_var.keys())
+        x = np.arange(len(vars_))
+        reg_w = [np.mean([r["result"]["reg_weighted"] for r in by_var[v]]) for v in vars_]
+        data_w = [np.mean([r["result"]["data_weighted"] for r in by_var[v]]) for v in vars_]
+        axes[0].bar(x, reg_w, label="Registry (sitemap.xml)")
+        axes[0].bar(x, data_w, bottom=reg_w, label="Data pool")
+        axes[0].set_xticks(x)
+        axes[0].set_xticklabels(vars_, rotation=15, ha="right")
+        axes[0].set_ylabel("Weighted expected draws")
+        axes[0].set_title("Sitemap Registry: Two-Stage Retrieval Breakdown")
+        axes[0].legend()
+        axes[0].grid(axis="y", alpha=0.3)
+
+    if cache_records:
+        by_var_c: dict[str, dict[float, list[float]]] = defaultdict(lambda: defaultdict(list))
+        for rec in cache_records:
+            r = rec["result"]
+            by_var_c[r.get("variant", "unknown")][round(float(r["cache_hit_prob"]), 2)].append(r["t_lambda"])
+        for v in sorted(by_var_c.keys()):
+            ps = sorted(by_var_c[v].keys())
+            axes[1].plot(ps, [np.mean(by_var_c[v][p]) for p in ps], marker="o", label=v)
+        axes[1].set_xlabel("Cache hit probability")
+        axes[1].set_ylabel("Mean total T_lambda")
+        axes[1].set_title("Sitemap Cache Hit: Total Retrieval vs Cache Hit Prob")
+        axes[1].legend(fontsize=8)
+        axes[1].grid(alpha=0.3)
+
+    _save_fig(fig, out_dir, "05_sitemap_registry_and_cache.png")
+
+
+def plot_error_rate_opt(records: list[dict], out_dir: Path) -> None:
+    if not records:
+        return
+    fig, axes = plt.subplots(1, 3, figsize=(16, 4.5))
+
+    by_mode: dict[str, list[dict]] = defaultdict(list)
+    for rec in records:
+        by_mode[rec["result"].get("encoding_mode", "unknown")].append(rec)
+
+    for m in sorted(by_mode.keys()):
+        pts = sorted(
+            (r["result"].get("nominal_rate", r["result"].get("code_rate", 0.0)),
+             r["result"]["effective_goodput_rate"],
+             r["result"]["detection_rate"],
+             r["result"]["correction_rate"])
+            for r in by_mode[m]
+        )
+        axes[0].scatter([p[0] for p in pts], [p[1] for p in pts], label=m, alpha=0.8)
+        axes[1].scatter([p[0] for p in pts], [p[2] for p in pts], label=f"{m} detect", marker="^", alpha=0.7)
+        axes[1].scatter([p[0] for p in pts], [p[3] for p in pts], label=f"{m} correct", marker="o", alpha=0.7)
+
+    axes[0].set_xlabel("Nominal rate (info_bits / sent_bits)")
+    axes[0].set_ylabel("Effective goodput rate")
+    axes[0].set_title("Error-Rate Optimization: Goodput vs Rate")
+    axes[0].legend(fontsize=8)
+    axes[0].grid(alpha=0.3)
+
+    axes[1].set_xlabel("Nominal rate (info_bits / sent_bits)")
+    axes[1].set_ylabel("Rate (0..1)")
+    axes[1].set_title("Error-Rate Optimization: Detection & Correction")
+    axes[1].legend(fontsize=7)
+    axes[1].grid(alpha=0.3)
+
+    # Total error rate vs effective goodput
+    tot_err = [r["result"]["ins_rate"] + r["result"]["del_rate"] + r["result"]["sub_rate"] for r in records]
+    goodput = [r["result"]["effective_goodput_rate"] for r in records]
+    axes[2].scatter(tot_err, goodput, c=[r["result"].get("nominal_rate", 0.5) for r in records], cmap="viridis")
+    axes[2].set_xlabel("Total channel error rate (ins + del + sub)")
+    axes[2].set_ylabel("Effective goodput rate")
+    axes[2].set_title("Goodput vs Channel Error Rate (color = nominal rate)")
+    axes[2].grid(alpha=0.3)
+
+    _save_fig(fig, out_dir, "06_error_rate_optimization.png")
+
+
+def plot_composite_and_cnn(comp_records: list[dict], cnn_records: list[dict], out_dir: Path) -> None:
+    if not comp_records and not cnn_records:
+        return
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4.5))
+
+    if comp_records:
+        by_mode: dict[str, dict[int, list[float]]] = defaultdict(lambda: defaultdict(list))
+        for rec in comp_records:
+            r = rec["result"]
+            by_mode[r["alphabet_mode"]][int(r["read_depth"])].append(r["effective_bits_per_cycle"])
+        for m in sorted(by_mode.keys()):
+            ds = sorted(by_mode[m].keys())
+            axes[0].plot(ds, [np.mean(by_mode[m][d]) for d in ds], marker="o", label=m)
+        axes[0].set_xlabel("Read depth")
+        axes[0].set_ylabel("Effective bits / cycle")
+        axes[0].set_title("Composite DNA Alphabet: Density vs Read Depth")
+        axes[0].legend(fontsize=8)
+        axes[0].grid(alpha=0.3)
+
+    if cnn_records:
+        sub_rates = [r["result"]["sub_rate"] for r in cnn_records]
+        psnr = [r["result"].get("psnr_db", r["result"].get("psnr", 0.0)) for r in cnn_records]
+        axes[1].scatter(sub_rates, psnr, alpha=0.85)
+        axes[1].set_xlabel("Substitution error rate")
+        axes[1].set_ylabel("PSNR (dB)")
+        axes[1].set_title("CNN DNA Compression: Reconstruction Quality vs Error Rate")
+        axes[1].grid(alpha=0.3)
+
+    _save_fig(fig, out_dir, "07_composite_and_cnn.png")
+
+
+def plot_cross_job_dashboard(by_type: dict[str, list[dict]], out_dir: Path) -> None:
+    jtypes = sorted(by_type.keys())
+    if not jtypes:
+        return
+    fig, axes = plt.subplots(1, 2, figsize=(14, 4.8))
+
+    counts = [len(by_type[jt]) for jt in jtypes]
+    y = np.arange(len(jtypes))
+    axes[0].barh(y, counts)
+    axes[0].set_yticks(y)
+    axes[0].set_yticklabels(jtypes, fontsize=8)
+    axes[0].set_xlabel("Validated result count")
+    axes[0].set_title("Completed Results per Job Type")
+    axes[0].grid(axis="x", alpha=0.3)
+
+    enc_means = [np.mean([r["result"].get("encode_time_ms", 0.0) for r in by_type[jt]]) for jt in jtypes]
+    dec_means = [np.mean([r["result"].get("decode_time_ms", 0.0) for r in by_type[jt]]) for jt in jtypes]
+    axes[1].barh(y - 0.18, enc_means, 0.36, label="encode_time_ms")
+    axes[1].barh(y + 0.18, dec_means, 0.36, label="decode_time_ms")
+    axes[1].set_yticks(y)
+    axes[1].set_yticklabels(jtypes, fontsize=8)
+    axes[1].set_xscale("log")
+    axes[1].set_xlabel("Mean time (ms, log scale)")
+    axes[1].set_title("Mean Encode & Decode Time by Job Type")
+    axes[1].legend()
+    axes[1].grid(axis="x", alpha=0.3)
+
+    _save_fig(fig, out_dir, "08_cross_job_dashboard.png")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Plot DNA storage volunteer-compute results")
+    parser.add_argument("--results-dir", type=Path, default=None, help="Local directory of result JSONs")
+    parser.add_argument("--fetch-github", action="store_true", help="Fetch results from GitHub results repo")
+    parser.add_argument("--repo", default="oldlane17/resultsDNASTORAGE", help="GitHub results repo owner/name")
+    parser.add_argument("--branch", default="main", help="GitHub branch")
+    parser.add_argument("--out-dir", type=Path, default=Path("plots"), help="Output directory for PNG plots")
+    args = parser.parse_args()
+
+    default_local = Path(__file__).resolve().parent.parent.parent / "resultsDNASTORAGE" / "results"
+    if args.results_dir and args.results_dir.exists() and not args.fetch_github:
+        by_type = _load_local_results(args.results_dir)
+    elif default_local.exists() and not args.fetch_github:
+        by_type = _load_local_results(default_local)
+    else:
+        cache_dir = args.out_dir / "_cache"
+        by_type = _fetch_github_results(args.repo, args.branch, cache_dir=cache_dir)
+
+    total = sum(len(v) for v in by_type.values())
+    if total == 0:
+        print("No result JSONs found to plot.")
+        return 1
+
+    print(f"Loaded {total} result files across {len(by_type)} job types.")
+    plot_two_file(by_type.get("two_file_encoding", []), args.out_dir)
+    plot_multi_file(by_type.get("multi_file_encoding", []), args.out_dir)
+    plot_size_asymmetry(by_type.get("size_asymmetry_sweep", []), args.out_dir)
+    plot_indel_stability(by_type.get("indel_channel_stability", []), args.out_dir)
+    plot_sitemap(by_type.get("sitemap_registry", []), by_type.get("sitemap_cache_hit", []), args.out_dir)
+    plot_error_rate_opt(by_type.get("error_rate_optimization", []), args.out_dir)
+    plot_composite_and_cnn(
+        by_type.get("composite_dna_alphabet", []),
+        by_type.get("cnn_dna_compression", []),
+        args.out_dir,
+    )
+    plot_cross_job_dashboard(by_type, args.out_dir)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
