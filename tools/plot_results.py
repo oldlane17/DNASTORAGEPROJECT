@@ -148,14 +148,17 @@ def plot_multi_file(records: list[dict], out_dir: Path) -> None:
         by_f_time[f_val][0].append(rec["result"].get("encode_time_ms", 0.0))
         by_f_time[f_val][1].append(rec["result"].get("decode_time_ms", 0.0))
     fs = sorted(by_f_time.keys())
-    axes[2].plot(fs, [np.mean(by_f_time[fv][0]) for fv in fs], marker="s", label="encode_time_ms")
-    axes[2].plot(fs, [np.mean(by_f_time[fv][1]) for fv in fs], marker="o", label="decode_time_ms")
+    enc_means = [max(1e-3, float(np.mean(by_f_time[fv][0]))) for fv in fs]
+    dec_means = [max(1e-3, float(np.mean(by_f_time[fv][1]))) for fv in fs]
+    axes[2].plot(fs, enc_means, marker="s", label="encode_time_ms")
+    axes[2].plot(fs, dec_means, marker="o", label="decode_time_ms")
+    axes[2].axvline(1000, color="gray", linestyle="--", linewidth=1, label="f=1000 solver switch")
     axes[2].set_xscale("log")
     axes[2].set_yscale("log")
     axes[2].set_xlabel("Number of files f (log scale)")
     axes[2].set_ylabel("Time (ms, log scale)")
     axes[2].set_title("Multi-File: Encode / Decode Scaling")
-    axes[2].legend()
+    axes[2].legend(fontsize=8)
     axes[2].grid(alpha=0.3)
 
     _save_fig(fig, out_dir, "02_multi_file_scaling.png")
@@ -394,6 +397,91 @@ def plot_cross_job_dashboard(by_type: dict[str, list[dict]], out_dir: Path) -> N
     _save_fig(fig, out_dir, "08_cross_job_dashboard.png")
 
 
+def _paradigm_of(mode: str) -> str:
+    m = mode.lower()
+    if m == "together":
+        return "together"
+    if m in ("hybrid", "temperature_tiered", "systematic_repeat_hot", "pairwise_hot_cold", "vbl_boundary_hybrid"):
+        return "hybrid"
+    return "individual"
+
+
+def plot_paradigm_comparison(by_type: dict[str, list[dict]], out_dir: Path) -> None:
+    """Compare Individual vs Together vs Hybrid across recovery, latency, speed, and stability."""
+    families = ["individual", "together", "hybrid"]
+    mfe = by_type.get("multi_file_encoding", [])
+    ics = by_type.get("indel_channel_stability", [])
+    if not mfe and not ics:
+        return
+
+    fig, axes = plt.subplots(1, 4, figsize=(18, 4.5))
+
+    if mfe:
+        by_fam: dict[str, list[dict]] = defaultdict(list)
+        for rec in mfe:
+            by_fam[_paradigm_of(rec["result"].get("encoding_mode", ""))].append(rec)
+
+        # 1. T_lambda / f vs f by family
+        for fam in families:
+            by_f: dict[int, list[float]] = defaultdict(list)
+            for rec in by_fam[fam]:
+                fv = int(rec["result"]["f"])
+                by_f[fv].append(rec["result"]["t_lambda"] / max(1, fv))
+            fs = sorted(by_f.keys())
+            if fs:
+                axes[0].plot(fs, [np.mean(by_f[fv]) for fv in fs], marker="o", label=fam)
+        axes[0].set_xscale("log")
+        axes[0].set_xlabel("Number of files f (log scale)")
+        axes[0].set_ylabel("T_lambda / f (draws per file)")
+        axes[0].set_title("Recovery Cost: Individual vs Together vs Hybrid")
+        axes[0].legend()
+        axes[0].grid(alpha=0.3)
+
+        # 2. Hottest vs Coldest file latency (normalized by f)
+        x = np.arange(len(families))
+        hot_norm = [np.mean([r["result"]["e_hottest"] / max(1, r["result"]["f"]) for r in by_fam[fam]]) if by_fam[fam] else 0.0 for fam in families]
+        cold_norm = [np.mean([r["result"]["e_coldest"] / max(1, r["result"]["f"]) for r in by_fam[fam]]) if by_fam[fam] else 0.0 for fam in families]
+        axes[1].bar(x - 0.18, hot_norm, 0.36, label="e_hottest / f")
+        axes[1].bar(x + 0.18, cold_norm, 0.36, label="e_coldest / f")
+        axes[1].set_xticks(x)
+        axes[1].set_xticklabels(families)
+        axes[1].set_ylabel("Normalized draws / f")
+        axes[1].set_title("Hot vs Cold File Latency")
+        axes[1].legend()
+        axes[1].grid(axis="y", alpha=0.3)
+
+        # 3. Mean encode + decode time
+        enc_t = [np.mean([r["result"].get("encode_time_ms", 0.0) for r in by_fam[fam]]) if by_fam[fam] else 0.0 for fam in families]
+        dec_t = [np.mean([r["result"].get("decode_time_ms", 0.0) for r in by_fam[fam]]) if by_fam[fam] else 0.0 for fam in families]
+        axes[2].bar(x, enc_t, label="encode_time_ms")
+        axes[2].bar(x, dec_t, bottom=enc_t, label="decode_time_ms")
+        axes[2].set_xticks(x)
+        axes[2].set_xticklabels(families)
+        axes[2].set_ylabel("Mean time (ms)")
+        axes[2].set_title("Encode & Decode Speed by Paradigm")
+        axes[2].legend()
+        axes[2].grid(axis="y", alpha=0.3)
+
+    if ics:
+        by_fam_i: dict[str, list[dict]] = defaultdict(list)
+        for rec in ics:
+            by_fam_i[_paradigm_of(rec["result"].get("encoding_mode", ""))].append(rec)
+        x = np.arange(len(families))
+        both_s = [np.mean([r["result"]["both_success_rate"] for r in by_fam_i[fam]]) if by_fam_i[fam] else 0.0 for fam in families]
+        goodput = [np.mean([r["result"]["effective_goodput_rate"] for r in by_fam_i[fam]]) if by_fam_i[fam] else 0.0 for fam in families]
+        axes[3].bar(x - 0.18, both_s, 0.36, label="both_success_rate")
+        axes[3].bar(x + 0.18, goodput, 0.36, label="effective_goodput")
+        axes[3].set_xticks(x)
+        axes[3].set_xticklabels(families)
+        axes[3].set_ylim(0, 1.05)
+        axes[3].set_ylabel("Rate (0..1)")
+        axes[3].set_title("Indel Stability & Goodput by Paradigm")
+        axes[3].legend()
+        axes[3].grid(axis="y", alpha=0.3)
+
+    _save_fig(fig, out_dir, "09_individual_vs_together_vs_hybrid.png")
+
+
 def main() -> int:
     default_results_dir = Path(__file__).resolve().parent.parent.parent / "resultsDNASTORAGE" / "results"
     parser = argparse.ArgumentParser(description="Plot DNA storage volunteer-compute results")
@@ -430,6 +518,7 @@ def main() -> int:
         args.out_dir,
     )
     plot_cross_job_dashboard(by_type, args.out_dir)
+    plot_paradigm_comparison(by_type, args.out_dir)
     return 0
 
 
