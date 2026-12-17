@@ -2,22 +2,19 @@
 """
 Plot volunteer-compute results across all DNA storage experiments.
 
-Loads completed result JSONs either from a local results directory
-(e.g. ../resultsDNASTORAGE/results) or directly from GitHub
-(oldlane17/resultsDNASTORAGE) and generates publication-ready PNG plots in `plots/`.
+Loads completed result JSONs from the sibling results repository
+(default: <repo_parent>/resultsDNASTORAGE/results, resolved relative to __file__)
+and generates PNG plots in `plots/`.
 
 Usage:
   py tools/plot_results.py
   py tools/plot_results.py --results-dir ../resultsDNASTORAGE/results --out-dir plots
-  py tools/plot_results.py --fetch-github --repo oldlane17/resultsDNASTORAGE
 """
 
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import json
-import urllib.request
 from collections import defaultdict
 from pathlib import Path
 
@@ -37,44 +34,6 @@ def _load_local_results(results_dir: Path) -> dict[str, list[dict]]:
             continue
         if isinstance(data, dict) and "job_type" in data and "result" in data:
             by_type[data["job_type"]].append(data)
-    return by_type
-
-
-def _fetch_github_results(repo: str, branch: str = "main", cache_dir: Path | None = None) -> dict[str, list[dict]]:
-    tree_url = f"https://api.github.com/repos/{repo}/git/trees/{branch}?recursive=1"
-    req = urllib.request.Request(tree_url, headers={"User-Agent": "dnastorage-plotter"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        tree = json.loads(resp.read().decode("utf-8"))
-
-    json_paths = [
-        item["path"]
-        for item in tree.get("tree", [])
-        if item.get("type") == "blob" and item.get("path", "").startswith("results/") and item["path"].endswith(".json")
-    ]
-    print(f"Found {len(json_paths)} result JSONs in {repo}@{branch}")
-
-    def _fetch_one(rel_path: str) -> dict | None:
-        local_cache = (cache_dir / rel_path) if cache_dir else None
-        if local_cache and local_cache.exists():
-            data = json.loads(local_cache.read_text(encoding="utf-8"))
-        else:
-            raw_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{rel_path}"
-            r = urllib.request.Request(raw_url, headers={"User-Agent": "dnastorage-plotter"})
-            with urllib.request.urlopen(r, timeout=30) as resp:
-                raw_text = resp.read().decode("utf-8")
-            if local_cache:
-                local_cache.parent.mkdir(parents=True, exist_ok=True)
-                local_cache.write_text(raw_text, encoding="utf-8")
-            data = json.loads(raw_text)
-        if isinstance(data, dict) and "job_type" in data and "result" in data:
-            return data
-        return None
-
-    by_type: dict[str, list[dict]] = defaultdict(list)
-    with ThreadPoolExecutor(max_workers=16) as pool:
-        for data in pool.map(_fetch_one, json_paths):
-            if data is not None:
-                by_type[data["job_type"]].append(data)
     return by_type
 
 
@@ -436,22 +395,22 @@ def plot_cross_job_dashboard(by_type: dict[str, list[dict]], out_dir: Path) -> N
 
 
 def main() -> int:
+    default_results_dir = Path(__file__).resolve().parent.parent.parent / "resultsDNASTORAGE" / "results"
     parser = argparse.ArgumentParser(description="Plot DNA storage volunteer-compute results")
-    parser.add_argument("--results-dir", type=Path, default=None, help="Local directory of result JSONs")
-    parser.add_argument("--fetch-github", action="store_true", help="Fetch results from GitHub results repo")
-    parser.add_argument("--repo", default="oldlane17/resultsDNASTORAGE", help="GitHub results repo owner/name")
-    parser.add_argument("--branch", default="main", help="GitHub branch")
+    parser.add_argument(
+        "--results-dir",
+        type=Path,
+        default=default_results_dir,
+        help="Local directory containing per-job-type result folders",
+    )
     parser.add_argument("--out-dir", type=Path, default=Path("plots"), help="Output directory for PNG plots")
     args = parser.parse_args()
 
-    default_local = Path(__file__).resolve().parent.parent.parent / "resultsDNASTORAGE" / "results"
-    if args.results_dir and args.results_dir.exists() and not args.fetch_github:
-        by_type = _load_local_results(args.results_dir)
-    elif default_local.exists() and not args.fetch_github:
-        by_type = _load_local_results(default_local)
-    else:
-        cache_dir = args.out_dir / "_cache"
-        by_type = _fetch_github_results(args.repo, args.branch, cache_dir=cache_dir)
+    if not args.results_dir.exists():
+        print(f"Results directory not found: {args.results_dir}")
+        return 1
+
+    by_type = _load_local_results(args.results_dir)
 
     total = sum(len(v) for v in by_type.values())
     if total == 0:
