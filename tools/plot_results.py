@@ -482,6 +482,45 @@ def plot_paradigm_comparison(by_type: dict[str, list[dict]], out_dir: Path) -> N
     _save_fig(fig, out_dir, "09_individual_vs_together_vs_hybrid.png")
 
 
+def plot_web_cascade(records: list[dict], out_dir: Path) -> None:
+    if not records:
+        return
+    by_mode: dict[str, list[dict]] = defaultdict(list)
+    for rec in records:
+        by_mode[rec["result"].get("encoding_mode", "unknown")].append(rec)
+
+    modes = sorted(by_mode.keys())
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4.5))
+
+    x = np.arange(len(modes))
+    buf_m = [np.mean([r["result"]["t_lambda"] for r in by_mode[m]]) for m in modes]
+    wav_m = [np.mean([r["result"]["t_lambda_wavefront"] for r in by_mode[m]]) for m in modes]
+    axes[0].bar(x - 0.18, buf_m, 0.36, label="Buffered closure (t_lambda)")
+    axes[0].bar(x + 0.18, wav_m, 0.36, label="Sequential wavefront")
+    axes[0].set_xticks(x)
+    axes[0].set_xticklabels(modes, rotation=20, ha="right", fontsize=8)
+    axes[0].set_ylabel("Weighted expected draws")
+    axes[0].set_title("Web Cascade: Buffered vs Wavefront Draws")
+    axes[0].legend()
+    axes[0].grid(axis="y", alpha=0.3)
+
+    for m in modes:
+        by_f: dict[int, list[float]] = defaultdict(list)
+        for rec in by_mode[m]:
+            fv = int(rec["result"]["f"])
+            by_f[fv].append(rec["result"]["t_lambda"] / max(1, fv))
+        fs = sorted(by_f.keys())
+        axes[1].plot(fs, [np.mean(by_f[fv]) for fv in fs], marker="o", label=m)
+    axes[1].set_xscale("log")
+    axes[1].set_xlabel("Total asset count f (log scale)")
+    axes[1].set_ylabel("t_lambda / f")
+    axes[1].set_title("Web Cascade: Scaling Across DAG Sizes")
+    axes[1].legend(fontsize=8)
+    axes[1].grid(alpha=0.3)
+
+    _save_fig(fig, out_dir, "10_web_cascade_retrieval.png")
+
+
 def main() -> int:
     default_results_dir = Path(__file__).resolve().parent.parent.parent / "resultsDNASTORAGE" / "results"
     parser = argparse.ArgumentParser(description="Plot DNA storage volunteer-compute results")
@@ -519,6 +558,7 @@ def main() -> int:
     )
     plot_cross_job_dashboard(by_type, args.out_dir)
     plot_paradigm_comparison(by_type, args.out_dir)
+    plot_web_cascade(by_type.get("web_cascade_retrieval", []), args.out_dir)
     return 0
 
 
