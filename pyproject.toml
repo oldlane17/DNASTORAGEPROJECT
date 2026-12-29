@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dnastorage-suite"
+version = "0.1.0"
+description = "Self-contained DNA Digital Data Storage Suite: 5 DNA codecs, hot/cold GF(2) tiered pooling, and physical channel simulation."
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["dnastorage_suite*"]

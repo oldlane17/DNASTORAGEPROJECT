@@ -50,6 +50,13 @@ Check live stats, jobs so far, and total compute hours at:
 
 ---
 
+## Package Structure
+
+This repository contains two distinct Python packages:
+
+- **[`dnastorage_suite/`](dnastorage_suite/__init__.py)** *(Installable Suite — `pyproject.toml`: `dnastorage-suite`)*: The newly built, self-contained DNA Digital Data Storage Suite providing 5 physical DNA codecs (`SimpleCodec`, `GoldmanCodec`, `GrassCodec`, `DNAFountainCodec`, `YinYangCodec`), physical DNA channel simulation (`DNAChannel`), and hot/cold GF(2) tiered pooling (`TieredPool`).
+- **[`dna_storage/`](dna_storage/__init__.py)** *(Mathematical & Coding-Theory Core)*: Standalone coding-theory implementations aligned with the lecture notes below (`metrics.py`, `sync_channels.py`, `retrieval.py`, `coupon_collector.py`), used by [`tools/verify_lecture_math.py`](tools/verify_lecture_math.py) and [`tools/analyze_results.py`](tools/analyze_results.py).
+
 ## Mathematical Foundation
 
 The simulations and coding-theory tools in this repository are consolidated in [`dna_storage/`](dna_storage/__init__.py) around the lecture notes *Coding Theory Meets Molecular Biology: Mathematical Foundations for DNA-Based Data Storage* (Daniella Bar-Lev, Fall 2026):

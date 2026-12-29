@@ -1,0 +1,36 @@
+{
+  "job_type": "hot_cold_dna_suite",
+  "description": "Benchmark 5 DNA codecs (simple, goldman, grass, fountain, yinyang) with hot/cold GF(2) pooling under physical channel faults",
+  "quorum": 2,
+  "claim_ttl_seconds": 300,
+  "min_seconds": 0,
+  "expected_seconds": 2,
+  "priority": 0,
+  "deterministic": true,
+  "compare_fields": [
+    "n_strands",
+    "total_nt",
+    "net_density_bits_per_nt",
+    "mean_gc_content",
+    "max_homopolymer_worst",
+    "hot_recovery_rate",
+    "cold_recovery_rate",
+    "weighted_expected_reads"
+  ],
+  "tolerance": 1e-6,
+  "output_schema": {
+    "n_strands": { "type": "integer", "min": 1 },
+    "total_nt": { "type": "integer", "min": 1 },
+    "net_density_bits_per_nt": { "type": "number", "min": 0 },
+    "mean_gc_content": { "type": "number", "min": 0, "max": 1 },
+    "max_homopolymer_worst": { "type": "integer", "min": 1 },
+    "hot_recovery_rate": { "type": "number", "min": 0, "max": 1 },
+    "cold_recovery_rate": { "type": "number", "min": 0, "max": 1 },
+    "expected_reads_hot": { "type": "number", "min": 0 },
+    "expected_reads_cold": { "type": "number", "min": 0 },
+    "weighted_expected_reads": { "type": "number", "min": 0 }
+  },
+  "invariants": [],
+  "max_result_bytes": 65536,
+  "requires": ["numpy"]
+}

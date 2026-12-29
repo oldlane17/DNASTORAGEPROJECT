@@ -1,0 +1,16 @@
+seed,codec,strategy,hot_bytes,cold_bytes,chunk_bytes,p_hot,shared_strands,sub_rate,indel_rate,dropout_rate,permanent_loss,trials
+101,simple,individual,128,128,16,0.8,2,0.0,0.0,0.05,0,20
+101,simple,hybrid,128,128,16,0.8,2,0.0,0.0,0.05,0,20
+101,goldman,individual,128,128,16,0.8,2,0.0,0.0,0.05,0,20
+101,goldman,hybrid,128,128,16,0.8,2,0.0,0.0,0.05,0,20
+101,grass,individual,128,128,16,0.8,2,0.0,0.0,0.10,1,20
+101,grass,together,128,128,16,0.8,2,0.0,0.0,0.10,1,20
+101,grass,hybrid,128,128,16,0.8,2,0.0,0.0,0.10,1,20
+101,fountain,individual,128,128,16,0.8,2,0.0,0.0,0.10,1,20
+101,fountain,together,128,128,16,0.8,2,0.0,0.0,0.10,1,20
+101,fountain,hybrid,128,128,16,0.8,2,0.0,0.0,0.10,1,20
+101,yinyang,individual,128,128,16,0.8,2,0.0,0.0,0.05,0,20
+101,yinyang,together,128,128,16,0.8,2,0.0,0.0,0.05,0,20
+101,yinyang,hybrid,128,128,16,0.8,2,0.0,0.0,0.05,0,20
+101,grass,hybrid,128,128,16,0.8,2,0.002,0.001,0.05,0,20
+101,fountain,hybrid,128,128,16,0.8,2,0.002,0.001,0.05,0,20
