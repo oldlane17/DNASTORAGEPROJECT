@@ -946,7 +946,7 @@ function renderPageShell(
       </a>
       <nav>
         <a href="/" class="${activePath === "/" ? "active" : ""}">Overview</a>
-        <a href="/about" class="${activePath === "/about" ? "active" : ""}">What We Do</a>
+        <a href="/about" class="${activePath === "/about" ? "active" : ""}">Methodology</a>
         <a href="${colabUrl}" target="_blank" rel="noopener">Colab Runner</a>
         <a href="${repoUrl}" target="_blank" rel="noopener">GitHub</a>
         <a href="${resultsUrl}" target="_blank" rel="noopener">Results</a>
@@ -1026,12 +1026,13 @@ async function handleHomePage(env: Env): Promise<Response> {
     <section class="hero">
       <h1>DNA Storage Volunteer Compute</h1>
       <p>
-        Distributed research compute for deterministic DNA data storage simulations and parameter sweeps.
-        Contribute spare CPU cycles or Google Colab runtime—every completed task is independently verified and archived openly.
+        Distributed research compute for deterministic DNA data storage simulations and parameter sweeps,
+        developed for a lecture project. Spare CPU cycles or Google Colab runtime can be contributed,
+        and each completed task is independently verified and archived openly.
       </p>
       <div class="actions">
-        <a class="btn btn-accent" href="${colabUrl}" target="_blank" rel="noopener">Run in Google Colab (1-Click)</a>
-        <a class="btn btn-light" href="/about">Read What We Do</a>
+        <a class="btn btn-accent" href="${colabUrl}" target="_blank" rel="noopener">Run in Google Colab</a>
+        <a class="btn btn-light" href="/about">Methodology</a>
         <a class="btn btn-light" href="${repoUrl}" target="_blank" rel="noopener">GitHub Repository</a>
       </div>
     </section>
@@ -1111,12 +1112,12 @@ async function handleAboutPage(env: Env): Promise<Response> {
   const { repoUrl, resultsUrl, colabUrl } = getRepoUrls(env);
   const content = `
     <section class="hero">
-      <h1>What We Do</h1>
+      <h1>Methodology &amp; Scope</h1>
       <p>
-        How we turn large DNA storage simulation sweeps into small, verifiable, open-science tasks that anyone can help compute.
+        How large DNA storage simulation sweeps are partitioned into small, verifiable tasks for distributed execution in this lecture project.
       </p>
       <div class="actions">
-        <a class="btn btn-accent" href="${colabUrl}" target="_blank" rel="noopener">Launch 1-Click Colab</a>
+        <a class="btn btn-accent" href="${colabUrl}" target="_blank" rel="noopener">Run in Google Colab</a>
         <a class="btn btn-light" href="/">← Back to Live Progress</a>
       </div>
     </section>
@@ -1124,8 +1125,8 @@ async function handleAboutPage(env: Env): Promise<Response> {
     <section class="panel">
       <h2>Research Purpose &amp; Architecture</h2>
       <p>
-        Evaluating encoding schemes, error profiles, and parameter sweeps for DNA data storage often requires thousands of
-        independent simulation runs—far more compute hours than a single workstation can finish quickly. Grounded in the
+        Evaluating encoding schemes, error profiles, and parameter sweeps for DNA data storage requires thousands of
+        independent simulation runs, exceeding what a single workstation can complete within a short timeframe. Grounded in the
         mathematical framework of <em>Coding Theory Meets Molecular Biology</em> (synchronization channels, sequence
         reconstruction, and the coded coupon collector / file-retrieval hyperbolic bound), this coordinator partitions
         each sweep into small, self-contained jobs, prioritizing individual vs. mutual vs. hybrid encoding comparisons first.
@@ -1150,8 +1151,8 @@ async function handleAboutPage(env: Env): Promise<Response> {
     </section>
 
     <section class="panel">
-      <h2>Run Locally in 3 Commands</h2>
-      <p>Prefer running on your own machine instead of Google Colab? Python 3.9+ and <code>requests</code> are all you need:</p>
+      <h2>Local Execution in 3 Commands</h2>
+      <p>For local execution instead of Google Colab, Python 3.9+ and <code>requests</code> are sufficient:</p>
       <pre>git clone ${repoUrl}.git
 cd ${escapeHtml(env.CODE_REPO)}
 pip install requests &amp;&amp; python worker.py --name "YourName"</pre>
